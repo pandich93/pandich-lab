@@ -1182,7 +1182,35 @@ async function runPine(args) {
     finally { Object.assign(console, orig); }
   });
 }
-async function runPineRaw({ code, symbol, interval, limit, inputs, until, fresh, barsIn, keepCtx }) {
+// PineTS reads max_boxes/lines/labels_count only from indicator(); in a strategy() script every drawing type is capped at 50.
+// Patch the drawing helpers' cap check (shared prototypes) to fall back to the strategy() declaration for the duration of the call.
+function patchStrategyDrawingCaps(ctx) {
+  for (const h of (ctx && ctx._drawingHelpers) || []) {
+    const proto = h && Object.getPrototypeOf(h);
+    if (!proto || proto.__qlCaps || typeof proto._enforceMaxCount !== 'function') continue;
+    const orig = proto._enforceMaxCount;
+    proto._enforceMaxCount = function (...a) {
+      const c = this.context, cfg = c && !c.indicator && c.strategy && c.strategy.config;
+      if (!cfg) return orig.apply(this, a);
+      const had = Object.prototype.hasOwnProperty.call(c, 'indicator'), prev = c.indicator;
+      c.indicator = { max_boxes_count: cfg.max_boxes_count ?? 50, max_lines_count: cfg.max_lines_count ?? 50, max_labels_count: cfg.max_labels_count ?? 50, max_polylines_count: cfg.max_polylines_count ?? 50 };
+      try { return orig.apply(this, a); } finally { if (had) c.indicator = prev; else delete c.indicator; }
+    };
+    proto.__qlCaps = true;
+  }
+}
+let capsPatched = null;
+function ensureCapsPatched() {
+  if (!capsPatched) capsPatched = (async () => {
+    const bars = Array.from({ length: 30 }, (_, i) => ({ openTime: 1.7e12 + i * 6e4, closeTime: 1.7e12 + (i + 1) * 6e4 - 1, open: 100 + i, high: 101 + i, low: 99 + i, close: 100.5 + i, volume: 1 }));
+    const code = '//@version=6\nindicator("caps", overlay = true)\nif barstate.islast\n    box.new(bar_index - 1, high, bar_index, low)\n    label.new(bar_index, high, "x")\n    line.new(bar_index - 1, low, bar_index, high)\n';
+    try { const r = await runPineRaw({ code, symbol: 'CAPS', interval: '1m', barsIn: bars, keepCtx: true, skipCaps: true }); patchStrategyDrawingCaps(r.ctx); }
+    catch (e) { console.log(`drawing caps patch: ${e.message}`); }
+  })();
+  return capsPatched;
+}
+async function runPineRaw({ code, symbol, interval, limit, inputs, until, fresh, barsIn, keepCtx, skipCaps }) {
+  if (!skipCaps) await ensureCapsPatched();
   let bars = barsIn || await getBars(symbol, interval, limit, !!fresh);
   const untilMs = Number(until) > 0 ? Number(until) * 1000 : 0; // replay cursor (unix sec of the last revealed bar)
   if (untilMs) { bars = bars.filter(b => b.openTime <= untilMs); if (bars.length < 2) throw new Error('replay: слишком мало баров до курсора'); }

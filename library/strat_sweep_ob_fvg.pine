@@ -1,0 +1,220 @@
+// @name Стратегия: снятие ликвидности → ордерблок → FVG
+// @category Стратегии
+// @desc Модель из видео по SMC: снятие ликвидности, слом структуры, вход лимиткой при возврате в FVG или ордерблок, стоп за зоной, цель 2R. Рисует зоны и каждую сделку со стопом, тейком и итогом в R.
+// @tags smc ликвидность ордерблок fvg видео образец sweep bos
+//@version=6
+strategy("Sweep → OB → FVG", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, initial_capital = 10000, default_qty_type = strategy.percent_of_equity, default_qty_value = 10)
+// ── Formalised from the video (each rule has its source; ASSUMPTION = not said by the author) ──
+// 1 swing = pivot high/low, L = R = pivLen bars                                   ASSUMPTION (author marks swings by eye)
+// 2 liquidity sweep = wick beyond the last swing low/high, close back inside        [4:46] "run below a low … then rejects it"
+// 3 order block = range of the sweep candle (range method)                           [6:49] "high … to the low of this candlestick"
+// 4 FVG = 3-candle gap in the move away, ≥ minFvg·ATR, within/near the OB           [9:37] + [13:08] "FVG within the order block"
+// 5 break of structure = close beyond the swing high/low that existed at the sweep   [4:18] "take out the last structural high"
+// 6 entry = limit at the FVG edge (aggressive: on mitigation); no FVG → OB edge      [12:24] [16:59]
+// 7 stop = beyond the zone entered (default) or beyond the OB; target = 2R           [13:28] [14:53] "target 2R"
+// 8 setup dies if price closes beyond the OB or after `expiry` bars                 ASSUMPTION
+pivLen = input.int(5, "Свинг: баров слева/справа", minval = 2)
+expiry = input.int(60, "Сетап живёт, баров", minval = 5)
+minFvg = input.float(0.3, "Мин. FVG, ATR", minval = 0, step = 0.05)
+slMode = input.string("За зоной входа", "Стоп", options = ["За зоной входа", "За ордерблоком"])
+RR = 2.0      // author: 2R
+BUF = 0.1     // stop buffer, ATR ("a few pips")
+NEAR = 0.5    // "within or near" the OB: FVG bottom ≤ OB top + NEAR·ATR (bull), mirror for bear
+EXT = 15      // zone boxes extend right, bars
+
+atr = ta.atr(14)
+ph = ta.pivothigh(high, pivLen, pivLen)
+pl = ta.pivotlow(low, pivLen, pivLen)
+var float lastPH = na
+var int lastPHbar = na
+var float lastPL = na
+var int lastPLbar = na
+if not na(ph)
+    lastPH := ph
+    lastPHbar := bar_index - pivLen
+if not na(pl)
+    lastPL := pl
+    lastPLbar := bar_index - pivLen
+
+// trade marks: TP box (green), SL box (red), result in R — drawn when the trade closes
+drawTrade(int fromBar, float en, float sl, float tp, bool win) =>
+    box.new(fromBar, math.max(en, tp), bar_index, math.min(en, tp), border_color = color.new(#26a69a, 40), bgcolor = color.new(#26a69a, 82))
+    box.new(fromBar, math.max(en, sl), bar_index, math.min(en, sl), border_color = color.new(#ef5350, 40), bgcolor = color.new(#ef5350, 82))
+    label.new(bar_index, win ? tp : sl, win ? "+2R" : "−1R", style = (tp > en) == win ? label.style_label_down : label.style_label_up, color = win ? #26a69a : #ef5350, textcolor = color.white, size = size.small)
+
+var int wins = 0
+var int losses = 0
+flat = strategy.position_size == 0
+
+// ═════════ state ═════════  0 idle · 1 swept, waiting for BOS · 2 limit order working · 3 in trade
+var int bS = 0
+var int bSw = na
+var float bObT = na
+var float bObB = na
+var float bLvl = na
+var int bLvlBar = na
+var float bBos = na
+var int bBosBar = na
+var float bFt = na
+var float bFb = na
+var int bFbar = na
+var float bEn = na
+var float bSl = na
+var float bTp = na
+var int bArm = na
+var int bFill = na
+var int sS = 0
+var int sSw = na
+var float sObT = na
+var float sObB = na
+var float sLvl = na
+var int sLvlBar = na
+var float sBos = na
+var int sBosBar = na
+var float sFt = na
+var float sFb = na
+var int sFbar = na
+var float sEn = na
+var float sSl = na
+var float sTp = na
+var int sArm = na
+var int sFill = na
+
+// ═════════ BULL ═════════
+// in trade → resolve (stop first when both are hit on one bar)
+if bS == 3 and bar_index > bFill
+    if low <= bSl or high >= bTp
+        w = low > bSl
+        drawTrade(bFill, bEn, bSl, bTp, w)
+        wins += w ? 1 : 0
+        losses += w ? 0 : 1
+        bS := 0
+// order working → filled / cancelled
+if bS == 2 and bar_index > bArm
+    if low <= bEn
+        bS := 3
+        bFill := bar_index
+        if low <= bSl
+            drawTrade(bFill, bEn, bSl, bTp, false)
+            losses += 1
+            bS := 0
+    else if close < bObB or bar_index - bArm > expiry
+        strategy.cancel("L")
+        bS := 0
+// swept → FVG in the move away → BOS → place the order
+if bS == 1 and bar_index > bSw
+    if close < bObB or bar_index - bSw > expiry
+        bS := 0
+    else
+        if na(bFt) and bar_index - 2 >= bSw and low > high[2] and low - high[2] >= minFvg * atr
+            bFt := low
+            bFb := high[2]
+            bFbar := bar_index - 1
+        if close > bBos
+            useF = not na(bFt) and bFb <= bObT + NEAR * atr
+            zT = useF ? bFt : bObT
+            zB = useF ? bFb : bObB
+            if zT < close and flat and sS < 2
+                bEn := zT
+                bSl := (slMode == "За зоной входа" ? zB : bObB) - BUF * atr
+                bTp := bEn + RR * (bEn - bSl)
+                strategy.entry("L", strategy.long, limit = bEn)
+                strategy.exit("xL", "L", stop = bSl, limit = bTp)
+                bS := 2
+                bArm := bar_index
+                // the author's markup
+                line.new(bLvlBar, bLvl, bSw, bLvl, color = color.new(#26a69a, 30), style = line.style_dotted)
+                label.new(bSw, bLvl, "sweep", style = label.style_label_up, color = color.new(#26a69a, 100), textcolor = #26a69a, size = size.tiny)
+                line.new(bBosBar, bBos, bar_index, bBos, color = color.new(#9598a1, 20), style = line.style_dashed)
+                label.new(bar_index, bBos, "BOS", style = label.style_label_down, color = color.new(#9598a1, 100), textcolor = #9598a1, size = size.tiny)
+                box.new(bSw, bObT, bar_index + EXT, bObB, border_color = color.new(#9598a1, 50), bgcolor = color.new(#9598a1, 85))
+                if useF
+                    box.new(bFbar, bFt, bar_index + EXT, bFb, border_color = color.new(#2962ff, 50), bgcolor = color.new(#2962ff, 82))
+            else
+                bS := 0
+if bS != 2 and bS != 3 and not na(lastPL) and low < lastPL and close > lastPL and not na(lastPH) and lastPH > close
+    bS := 1
+    bSw := bar_index
+    bObT := high
+    bObB := low
+    bLvl := lastPL
+    bLvlBar := lastPLbar
+    bBos := lastPH
+    bBosBar := lastPHbar
+    bFt := na
+    bFb := na
+    lastPL := na
+
+// ═════════ BEAR (mirror) ═════════
+if sS == 3 and bar_index > sFill
+    if high >= sSl or low <= sTp
+        w = high < sSl
+        drawTrade(sFill, sEn, sSl, sTp, w)
+        wins += w ? 1 : 0
+        losses += w ? 0 : 1
+        sS := 0
+if sS == 2 and bar_index > sArm
+    if high >= sEn
+        sS := 3
+        sFill := bar_index
+        if high >= sSl
+            drawTrade(sFill, sEn, sSl, sTp, false)
+            losses += 1
+            sS := 0
+    else if close > sObT or bar_index - sArm > expiry
+        strategy.cancel("S")
+        sS := 0
+if sS == 1 and bar_index > sSw
+    if close > sObT or bar_index - sSw > expiry
+        sS := 0
+    else
+        if na(sFb) and bar_index - 2 >= sSw and high < low[2] and low[2] - high >= minFvg * atr
+            sFb := high
+            sFt := low[2]
+            sFbar := bar_index - 1
+        if close < sBos
+            useF = not na(sFb) and sFt >= sObB - NEAR * atr
+            zB = useF ? sFb : sObB
+            zT = useF ? sFt : sObT
+            if zB > close and flat and bS < 2
+                sEn := zB
+                sSl := (slMode == "За зоной входа" ? zT : sObT) + BUF * atr
+                sTp := sEn - RR * (sSl - sEn)
+                strategy.entry("S", strategy.short, limit = sEn)
+                strategy.exit("xS", "S", stop = sSl, limit = sTp)
+                sS := 2
+                sArm := bar_index
+                line.new(sLvlBar, sLvl, sSw, sLvl, color = color.new(#ef5350, 30), style = line.style_dotted)
+                label.new(sSw, sLvl, "sweep", style = label.style_label_down, color = color.new(#ef5350, 100), textcolor = #ef5350, size = size.tiny)
+                line.new(sBosBar, sBos, bar_index, sBos, color = color.new(#9598a1, 20), style = line.style_dashed)
+                label.new(bar_index, sBos, "BOS", style = label.style_label_up, color = color.new(#9598a1, 100), textcolor = #9598a1, size = size.tiny)
+                box.new(sSw, sObT, bar_index + EXT, sObB, border_color = color.new(#9598a1, 50), bgcolor = color.new(#9598a1, 85))
+                if useF
+                    box.new(sFbar, sFt, bar_index + EXT, sFb, border_color = color.new(#2962ff, 50), bgcolor = color.new(#2962ff, 82))
+            else
+                sS := 0
+if sS != 2 and sS != 3 and not na(lastPH) and high > lastPH and close < lastPH and not na(lastPL) and lastPL < close
+    sS := 1
+    sSw := bar_index
+    sObT := high
+    sObB := low
+    sLvl := lastPH
+    sLvlBar := lastPHbar
+    sBos := lastPL
+    sBosBar := lastPLbar
+    sFt := na
+    sFb := na
+    lastPH := na
+
+// ═════════ summary (trade marks above; the Strategy tab has the broker-cost numbers) ═════════
+var table tb = table.new(position.top_right, 2, 4, bgcolor = color.new(#131416, 10), border_color = #2a2c31, border_width = 1)
+if barstate.islast
+    n = wins + losses
+    table.cell(tb, 0, 0, "Сделок", text_color = #8b8e96, text_size = size.small)
+    table.cell(tb, 1, 0, str.tostring(n), text_color = #e6e7ea, text_size = size.small)
+    table.cell(tb, 0, 1, "В плюс", text_color = #8b8e96, text_size = size.small)
+    table.cell(tb, 1, 1, n > 0 ? str.tostring(100.0 * wins / n, "#.#") + "%" : "—", text_color = #e6e7ea, text_size = size.small)
+    table.cell(tb, 0, 2, "Итог, R (без издержек)", text_color = #8b8e96, text_size = size.small)
+    table.cell(tb, 1, 2, str.tostring(RR * wins - losses, "#.#"), text_color = RR * wins - losses >= 0 ? #26a69a : #ef5350, text_size = size.small)
+    table.cell(tb, 0, 3, "Безубыток при", text_color = #8b8e96, text_size = size.small)
+    table.cell(tb, 1, 3, str.tostring(100.0 / (1 + RR), "#.#") + "%", text_color = #e6e7ea, text_size = size.small)
