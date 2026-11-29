@@ -593,19 +593,31 @@ function renderLegend() {
       if (a === 'cfg') openInputs(s);
       if (a === 'val') window.QLValidate.openSetup(s);
       if (a === 'rp') window.QLRepaint.open(s);
-      if (a === 'code') { selectScript(s.id); window.QLPanels && window.QLPanels.openEditor(s.id); }
+      if (a === 'code') { selectScript(s.id); const P = PNL(); P && P.openEditor(s.id); }
       if (a === 'del') { S.scripts = S.scripts.filter(x => x !== s); if (S.selectedId === s.id) selectScript(null); saveScripts(); renderAll(); }
     });
     el.appendChild(row);
   }
 }
 
+// "Panda правит: …" above the chat input — the selected script of the ACTIVE chart (the chat works on that chart)
+function renderEditChip() {
+  if (EMBED) { try { window.parent.QLChatChip && window.parent.QLChatChip(); } catch { /* standalone */ } return; }
+  const chip = $('editChip'); if (!chip) return;
+  let C = null, a = null, cell = 0;
+  try { C = chatTarget(); a = C.selected(); cell = C.info().cell; }
+  catch { C = null; const s0 = S.scripts.find(x => x.id === S.selectedId); a = s0 ? { id: s0.id, name: s0.name } : null; } // boot: chat helpers not defined yet
+  if (!a) { chip.classList.add('hidden'); return; }
+  const n = cell ? ` <span class="muted">· ${esc(window.QLI18n ? window.QLI18n.t('график') : 'график')} ${cell + 1}</span>` : '';
+  chip.innerHTML = `Panda правит: <b>${esc(a.name)}</b>${n} <button title="Снять выбор">✕</button>`; chip.classList.remove('hidden');
+  chip.querySelector('button').onclick = () => { try { if (C) C.select(null); else selectScript(null); } catch { /* cell gone */ } renderEditChip(); };
+}
+if (!EMBED) { window.QLChatChip = () => renderEditChip(); window.addEventListener('ql:active', () => renderEditChip()); }
 function selectScript(id) {
+  if (S.agentPick && S.agentPick.id !== id) S.agentPick = null; // the user picked something else himself
   S.selectedId = id;
   const s = S.scripts.find(x => x.id === id);
-  const chip = $('editChip');
-  if (s) { chip.innerHTML = `Panda правит: <b>${esc(s.name)}</b> <button title="Снять выбор">✕</button>`; chip.classList.remove('hidden'); chip.querySelector('button').onclick = () => selectScript(null); }
-  else chip.classList.add('hidden');
+  renderEditChip();
   renderLegend();
   window.dispatchEvent(new CustomEvent('ql:render'));
 }
@@ -852,7 +864,7 @@ function replayStep(n = 1) {
 async function replayStop() { if (!S.replay) return; S.replay = null; await loadBars(); await runAll(); }
 
 // ───────── multi-chart sync (symbol / interval / crosshair / time) between cells of one tab ─────────
-const MC_DEFAULT = { layout: '1', sync: { symbol: false, interval: false, cross: true, time: false } };
+const MC_DEFAULT = { layout: '1', sync: { symbol: false, interval: false, cross: true, time: false, draw: true } };
 const mcCfg = () => { const c = store.get('ql.mc', {}) || {}; return { ...MC_DEFAULT, ...c, sync: { ...MC_DEFAULT.sync, ...(c.sync || {}) } }; };
 const bus = ('BroadcastChannel' in window) ? new BroadcastChannel('ql.sync') : null;
 function syncPost(m) { if (bus && mcCfg().layout !== '1') bus.postMessage({ ...m, mc: MC_ID, cell: CELL, symbolOf: S.symbol }); }
@@ -1243,8 +1255,38 @@ async function applyAgentScript(targetRef, name, code, result) {
   // result computed on another chart (agent switched symbol/TF mid-turn) → recompute on the current one
   if (!result || result.symbol !== S.symbol || result.interval !== S.interval || result.limit !== S.bars.length) await runScript(s);
   renderAll();
-  window.QLPanels && window.QLPanels.onScriptChanged(s);
+  const P = PNL(); P && P.onScriptChanged(s);
 }
+
+// the right-panel rail (Pine editor, object tree) lives in the main window and works on the active chart
+function PNL() { try { return EMBED ? window.parent.QLPanels : window.QLPanels; } catch { return null; } }
+// every chart (main page and each multi-chart cell) exposes this: Panda works on the ACTIVE chart, the chat lives in the main window
+const CELL_API = {
+  info: () => ({ symbol: S.symbol, interval: S.interval, limit: S.limit, cell: CELL }),
+  selected: () => { const a = S.scripts.find(x => x.id === S.selectedId); return a ? { id: a.id, name: a.name, code: a.code } : null; },
+  scriptsBrief: () => S.scripts.map(x => ({ name: x.name, visible: x.visible })),
+  script: id => S.scripts.find(x => x.id === id) || null,
+  drawings: () => { try { return window.QLDraw ? window.QLDraw.list() : []; } catch { return []; } },
+  snapshot: () => chartSnapshot(),
+  applyScript: (ref, name, code, result) => applyAgentScript(ref, name, code, result),
+  setChart: (sym, tf) => setChart(sym, tf),
+  draw: items => { if (window.QLDraw) for (const it of items) window.QLDraw.add(it.type, it.pts, it.style); },
+  drawClear: () => { if (window.QLDraw) window.QLDraw.removeAgent(); },
+  select: id => selectScript(id),
+  // Panda's `replay`: N bars back or a UTC time (seconds) on this chart
+  replayAt: ({ back, t }) => {
+    const R = window.QLReplay; if (!R || !S.bars.length) return false;
+    let idx = back != null ? S.bars.length - 1 - back : S.bars.findIndex(b => b.time >= t);
+    if (idx < 0) idx = back != null ? 0 : S.bars.length - 1;
+    R.startAt(Math.max(1, Math.min(S.bars.length - 2, idx))); return true;
+  },
+};
+window.QLCell = CELL_API;
+const chatTarget = () => {
+  if (EMBED) return CELL_API;
+  try { const w = window.QLMulti && window.QLMulti.activeWin && window.QLMulti.activeWin(); if (w && w.QLCell) return w.QLCell; } catch { /* cell not ready */ }
+  return CELL_API;
+};
 
 const YT_LINK = /(?:youtube\.com\/(?:watch|shorts|live)|youtu\.be\/)/i;
 async function send(text, opts = {}) {
@@ -1254,25 +1296,31 @@ async function send(text, opts = {}) {
   // a YouTube link always gets a fresh chat: an old conversation makes Panda reuse an earlier (possibly wrong) formalisation
   if (YT_LINK.test(text) && msgs.querySelector('.msg')) { await newChat(); addMsg('note', esc(tPop('Новый чат: видео разбирается с нуля. Прошлый разговор — в истории.'))); }
   const atts = S.attach.slice(); S.attach = []; renderAttach();
-  if ((opts.snap || TASKS[curTask].snap) && !atts.some(a => a.chart)) { try { atts.unshift({ kind: 'image', label: `${S.symbol} ${S.interval}`, dataUrl: chartSnapshot(), chart: true }); } catch (e) { log('snapshot: ' + e.message); } }
+  const C = chatTarget(), CI = C.info(), local = C === CELL_API;
+  if ((opts.snap || TASKS[curTask].snap) && !atts.some(a => a.chart)) { try { atts.unshift({ kind: 'image', label: `${CI.symbol} ${CI.interval}`, dataUrl: C.snapshot(), chart: true }); } catch (e) { log('snapshot: ' + e.message); } }
   $('prompt').value = ''; autoGrow();
   const thumbs = atts.map(a => a.kind === 'image' ? `<img class="mthumb" src="${a.dataUrl}" title="${esc(a.label)}">` : `<span class="mfile">${PI.code} ${esc(a.name)}</span>`).join('');
   addMsg('user', (thumbs ? `<div class="matt">${thumbs}</div>` : '') + esc(text));
   let fullText = text;
   for (const a of atts) if (a.kind === 'pine') fullText += `\n\n[Attached file ${a.name}]\n\`\`\`pine\n${a.text}\n\`\`\``;
-  const active = S.scripts.find(x => x.id === S.selectedId);
+  const active = C.selected();
   const target = { id: active ? active.id : null };
+  if (!local) addMsg('note', esc(`${tPop('Panda работает с активным графиком')} ${CI.cell + 1}: ${CI.symbol} ${CI.interval}`));
   const statusEl = addMsg('status', 'Думаю');
+  // the running step + how long the turn has been going (a long video check can take 10+ minutes)
+  const T = x => (window.QLI18n ? window.QLI18n.t(x) : x);
+  const t0 = Date.now(); let stText = T('Думаю');
+  const stTick = setInterval(() => { if (statusEl.isConnected) statusEl.textContent = `${stText} · ${mmss(Date.now() - t0)}`; }, 1000);
   setBusy(true);
   const ctrl = new AbortController(); S.abort = ctrl;
-  let drawings = []; try { drawings = window.QLDraw ? window.QLDraw.list() : []; } catch { /* no drawings module */ }
+  const drawings = C.drawings();
   try {
     const r = await fetch('/api/chat', {
       method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctrl.signal,
-      body: JSON.stringify({ sessionId: S.sessionId, text: fullText, mode: curTask, lang: (window.QLI18n && window.QLI18n.lang) || 'ru', model: $('modelSel').value, symbol: S.symbol, interval: S.interval, limit: S.limit,
+      body: JSON.stringify({ sessionId: S.sessionId, text: fullText, mode: curTask, lang: (window.QLI18n && window.QLI18n.lang) || 'ru', model: $('modelSel').value, symbol: CI.symbol, interval: CI.interval, limit: CI.limit,
         activeScript: active ? { name: active.name, code: active.code } : null,
-        images: atts.filter(a => a.kind === 'image').map(a => ({ label: a.chart ? `snapshot of the user's chart ${S.symbol} ${S.interval}` : a.label, dataUrl: a.dataUrl })),
-        chartState: { scripts: S.scripts.map(s => ({ name: s.name, visible: s.visible })), drawings: drawings.slice(0, 60) } }),
+        images: atts.filter(a => a.kind === 'image').map(a => ({ label: a.chart ? `snapshot of the user's chart ${CI.symbol} ${CI.interval}` : a.label, dataUrl: a.dataUrl })),
+        chartState: { scripts: C.scriptsBrief(), drawings: drawings.slice(0, 60) } }),
     });
     const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';
     for (;;) {
@@ -1283,26 +1331,30 @@ async function send(text, opts = {}) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         if (!line.trim()) continue;
         let ev; try { ev = JSON.parse(line); } catch { continue; }
-        if (ev.type === 'status') statusEl.textContent = ev.text.replace(/…$/, '');
+        if (ev.type === 'status') { stText = T(ev.text.replace(/…$/, '')); statusEl.textContent = `${stText} · ${mmss(Date.now() - t0)}`; }
+        else if (ev.type === 'stats') msgs.insertBefore(statsLine(ev), statusEl);
         else if (ev.type === 'text') { msgs.insertBefore(Object.assign(document.createElement('div'), { className: 'msg ai', innerHTML: md(ev.text) }), statusEl); }
         else if (ev.type === 'run') {
           const d = document.createElement('details'); d.className = 'run ' + (ev.ok ? 'ok' : 'bad');
           d.innerHTML = `<summary>▶ запуск на графике: <b>${ev.ok ? 'OK' : 'ошибка'}</b></summary><pre>${esc(ev.summary)}</pre>`;
           msgs.insertBefore(d, statusEl); log(ev.summary.split('\n')[0]);
         }
-        else if (ev.type === 'preview' || ev.type === 'script') await applyAgentScript(target, ev.name, ev.code, ev.result);
-        else if (ev.type === 'chart') await setChart(ev.symbol, ev.interval);
+        else if (ev.type === 'preview' || ev.type === 'script') await C.applyScript(target, ev.name, ev.code, ev.result);
+        else if (ev.type === 'chart') await C.setChart(ev.symbol, ev.interval);
         else if (ev.type === 'video') msgs.insertBefore(videoCard(ev.video), statusEl);
         else if (ev.type === 'ytdlp-missing') msgs.insertBefore(ytdlpCard(), statusEl);
         else if (ev.type === 'research' && window.QLValidate) { const c = window.QLValidate.researchCard(ev.research); if (!c.isConnected) msgs.insertBefore(c, statusEl); }
-        else if (ev.type === 'validation' && window.QLValidate) msgs.insertBefore(window.QLValidate.chatCard(ev.report, target.id ? S.scripts.find(x => x.id === target.id) : null), statusEl);
+        else if (ev.type === 'validation' && window.QLValidate) msgs.insertBefore(window.QLValidate.chatCard(ev.report, target.id && local ? S.scripts.find(x => x.id === target.id) : null), statusEl);
         else if (ev.type === 'forward' && window.QLForward) msgs.insertBefore(window.QLForward.chatCard(ev.test), statusEl);
         else if (ev.type === 'crosscheck') msgs.insertBefore(crosscheckCard(ev.report), statusEl);
         else if (ev.type === 'examples') msgs.insertBefore(examplesCard(ev.report), statusEl);
-        else if (ev.type === 'video-frames') watchVideo(ev, txt => { if (statusEl.isConnected) statusEl.textContent = txt; });
-        else if (ev.type === 'repaint' && window.QLRepaint) msgs.insertBefore(window.QLRepaint.chatCard(ev.report, target.id ? S.scripts.find(x => x.id === target.id) : null), statusEl);
-        else if (ev.type === 'draw' && window.QLDraw) { for (const it of ev.items) window.QLDraw.add(it.type, it.pts, it.style); }
-        else if (ev.type === 'draw-clear' && window.QLDraw) window.QLDraw.removeAgent();
+        else if (ev.type === 'video-frames') watchVideo(ev, txt => { stText = txt; if (statusEl.isConnected) statusEl.textContent = txt; });
+        else if (ev.type === 'repaint' && window.QLRepaint) msgs.insertBefore(window.QLRepaint.chatCard(ev.report, target.id && local ? S.scripts.find(x => x.id === target.id) : null), statusEl);
+        else if (ev.type === 'draw') C.draw(ev.items);
+        else if (ev.type === 'replay') { try { C.replayAt(ev); } catch (e) { log('replay: ' + e.message); } }
+        else if (ev.type === 'layout') { try { store.set('ql.mc', { ...mcCfg(), layout: ev.layout }); window.QLMulti && window.QLMulti.apply(); } catch (e) { log('layout: ' + e.message); } }
+        else if (ev.type === 'watch') { addMsg('note', esc(`🔔 ${tPop('Сигнал Watch включён')}: ${ev.watch.name} · ${ev.watch.symbol} ${ev.watch.interval}`)); window.dispatchEvent(new CustomEvent('ql:watch')); }
+        else if (ev.type === 'draw-clear') C.drawClear();
         else if (ev.type === 'error') {
           const el = Object.assign(document.createElement('div'), { className: 'msg err', textContent: '⚠ ' + ev.text });
           if (ev.diag && window.QLSettings) { const b = Object.assign(document.createElement('button'), { className: 'st-chatbtn', textContent: 'Проверить подключение' }); b.onclick = () => window.QLSettings.open(); el.appendChild(b); }
@@ -1314,8 +1366,8 @@ async function send(text, opts = {}) {
   } catch (e) {
     if (e.name !== 'AbortError') addMsg('err', '⚠ ' + esc(e.message));
   } finally {
-    statusEl.remove(); setBusy(false); S.abort = null;
-    if (target.id) selectScript(target.id);
+    clearInterval(stTick); statusEl.remove(); setBusy(false); S.abort = null;
+    if (target.id) { try { C.select(target.id); S.agentPick = { C, id: target.id }; } catch { /* cell closed */ } }
   }
 }
 $('sendBtn').onclick = () => send($('prompt').value);
@@ -1324,9 +1376,26 @@ async function newChat() {
   await api('/api/reset', { sessionId: S.sessionId });
   S.sessionId = 'sess-' + Math.random().toString(36).slice(2); store.set('ql.session', S.sessionId);
   msgs.innerHTML = ''; setEmpty(true); examplesOpen = true; renderTasks();
+  // a script Panda selected in the previous chat must not be silently rewritten by the next request (a user's own pick stays)
+  if (S.agentPick) { try { const p = S.agentPick; if (p.C.selected() && p.C.selected().id === p.id) p.C.select(null); } catch { /* cell gone */ } S.agentPick = null; renderEditChip(); }
 }
 $('newChatBtn').onclick = newChat;
 renderTasks(); autoGrow();
+// what a Panda turn spent: time, turns, tool calls by kind, the longest step, refused commands
+function mmss(ms) { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
+function statsLine(e) {
+  const T = x => (window.QLI18n ? window.QLI18n.t(x) : x);
+  const tools = Object.entries(e.tools || {}).sort((a, b) => b[1] - a[1]);
+  const parts = [`⏱ ${mmss(e.ms)}`];
+  if (e.turns) parts.push(`${T('ходов')}: ${e.turns}`);
+  if (tools.length) parts.push(tools.slice(0, 6).map(([k, n]) => `${k} ×${n}`).join(', '));
+  if (e.longest && e.longest.ms >= 60000) parts.push(`${T('дольше всего')}: ${!e.longest.name || e.longest.name === 'think' ? T('обдумывание') : e.longest.name} ${mmss(e.longest.ms)}`);
+  if (e.denied) parts.push(`${T('отказано в командах')}: ${e.denied}`);
+  const el = Object.assign(document.createElement('div'), { className: 'msg-stats', textContent: parts.join(' · ') });
+  el.setAttribute('data-noi18n', '');
+  el.title = [e.tokens ? `${T('токенов')}: ${e.tokens.toLocaleString()}` : '', Number.isFinite(e.costUsd) ? `${T('оценка расхода Claude')}: $${e.costUsd.toFixed(2)}` : ''].filter(Boolean).join('\n');
+  return el;
+}
 // a stored chat (journal) → the same markup as live messages
 function restoreChat(events, opts = {}) {
   msgs.innerHTML = '';
@@ -1339,6 +1408,7 @@ function restoreChat(events, opts = {}) {
     else if (e.k === 'research' && window.QLJournal) msgs.appendChild(window.QLJournal.researchCard(e));
     else if (e.k === 'crosscheck') msgs.appendChild(crosscheckCard(e));
     else if (e.k === 'examples') msgs.appendChild(examplesCard(e));
+    else if (e.k === 'stats') msgs.appendChild(statsLine(e));
   }
   setEmpty(!msgs.children.length);
   if (!opts.keepScroll) $('chatBody').scrollTop = $('chatBody').scrollHeight;
@@ -1369,7 +1439,7 @@ setInterval(() => { $('clock').textContent = new Date().toISOString().slice(11, 
   applyScale();
   loadSymbols();
   await loadBars();
-  if (!S.scripts.length) {
+  if (!S.scripts.length && (FRESH || EMBED) && !store.get(K('ql.scripts'), null)) { // only the very first start: an emptied chart / layout stays empty
     S.scripts.push({ id: newId(), name: 'EMA 50', code: '//@version=6\nindicator("EMA 50", overlay=true)\nlen = input.int(50, "Период", minval=1)\nplot(ta.ema(close, len), "EMA", color=color.orange, linewidth=2)\n', inputs: {}, visible: true });
     saveScripts();
   }

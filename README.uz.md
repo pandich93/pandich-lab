@@ -27,6 +27,9 @@ Pandich Lab — kompyuteringizda ishlaydigan dastur: o'ngda jonli grafik, chapda
 
 - **G'oyani so'z bilan tasvirlang.** Panda Pine Script v6 kodini yozadi, grafikda ishga tushiradi, xatolarni tuzatadi va natijani chizadi. Tayyor kodni TradingView'ga qo'yishingiz mumkin.
 - **Strategiyani pul tavakkal qilishdan oldin halol tekshiring.** «Eng yaxshi parametrlar» emas, balki parametrlar to'rining barqaror hududi va uning o'rtachasi; urinishlar soniga tuzatish; tanlamadan tashqari walk-forward; Monte-Karlo; brokerning har bir shamdagi spredi. Natija — tushunarli xulosa.
+- **Tadqiqot.** Panda bir nechta g'oyani ketma-ket tekshiradi, natijalar bitta jadvalda.
+- **YouTube videodan strategiya.** Havolani qo'ying. Panda matn va asosiy kadrlarni o'qiydi, qoidalar kartasini yozadi (muallif nima degan, nimani taxmin qilish kerak bo'lgan), strategiyani grafikda chizadi va to'liq tekshiradi.
+- **Backtestdan tashqari tekshiruvlar:** muallif misollari bilan solishtirish, boshqa simvol va taymfreymlarda ko'chiriluvchanlik, qayta chizish (repaint) tekshiruvi, qog'ozda forward-test.
 
 Imkoniyatlar:
 

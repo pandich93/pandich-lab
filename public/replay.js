@@ -7,7 +7,7 @@
    unless set). */
 (() => {
 'use strict';
-const A = window.QLApp; if (!A || A.EMBED) return;
+const A = window.QLApp; if (!A) return; // in a multi-chart cell it runs too: the main window's Replay button starts it on the active chart
 const $ = id => document.getElementById(id);
 const S = A.S, chart = A.chart, candles = A.candles, LWC = window.LightweightCharts;
 const store = {
@@ -320,7 +320,11 @@ function toast(text) {
 }
 
 // ───────── wiring ─────────
-$('replayBtn').onclick = () => { if (R.on) { pause(); startPick(); } else startPick(); };
+const toggle = () => { if (R.on) { pause(); startPick(); } else startPick(); };
+$('replayBtn').onclick = () => {
+  if (!A.EMBED) { try { const w = window.QLMulti && window.QLMulti.activeWin && window.QLMulti.activeWin(); if (w && w.QLReplay) { w.QLReplay.toggle(); return; } } catch { /* cell not ready */ } }
+  toggle();
+};
 window.addEventListener('keydown', e => {
   const tag = (e.target && e.target.tagName) || '';
   if (R.picking && e.key === 'Escape') { endPick(); e.preventDefault(); e.stopImmediatePropagation(); return; }
@@ -335,6 +339,6 @@ window.addEventListener('keydown', e => {
   if (ok) { e.preventDefault(); e.stopImmediatePropagation(); }
 }, true);
 
-window.QLReplay = { get state() { return R; }, startAt: async idx => { R.on = true; R.symbol = S.symbol; btnHost.querySelector('button').classList.add('on'); await A.replayStart(idx); syncLast(); R.startT = R.lastT; bar.classList.remove('hidden'); renderBar(); drawMarkers(); drawLines(); },
+window.QLReplay = { get state() { return R; }, toggle, startAt: async idx => { R.on = true; R.symbol = S.symbol; btnHost.querySelector('button').classList.add('on'); await A.replayStart(idx); syncLast(); R.startT = R.lastT; bar.classList.remove('hidden'); renderBar(); drawMarkers(); drawLines(); },
   order, step, play, pause, exit: exitReplay, stats, showResults };
 })();

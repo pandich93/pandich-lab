@@ -1222,7 +1222,7 @@ const jobView = j => ({ id: j.id, state: j.state, done: j.done, total: j.total, 
 function summarizeValidation(rep) {
   const f = (x, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : '—'), L = [];
   L.push(`VERDICT: ${rep.verdict.title}`);
-  L.push(`data: ${rep.meta.symbol} ${rep.meta.interval}, ${rep.bars.count} bars${rep.meta.barsRequested && rep.bars.count < rep.meta.barsRequested * 0.98 ? ` (requested ${rep.meta.barsRequested} — the data source has no more history${rep.meta.src === 'mt5' ? `; MT5 also limits it by Tools → Options → Charts → Max bars in chart${MT5.maxbars ? ` (now ${MT5.maxbars})` : ''}` : ''})` : ''} ${new Date(rep.bars.from * 1000).toISOString().slice(0, 10)}…${new Date(rep.bars.to * 1000).toISOString().slice(0, 10)}; costs: ${rep.costs.source}, spread ${f(rep.costs.spread, 4)}, slip ${f(rep.costs.slip, 4)}/side, comm ${f(rep.costs.commPct, 3)}%/side`);
+  L.push(`data: ${rep.meta.symbol} ${rep.meta.interval} from ${rep.meta.src === 'mt5' ? 'MT5' + (rep.meta.broker ? ' ' + rep.meta.broker : '') : rep.meta.src === 'archive' ? 'the Dukascopy archive' : rep.meta.src || '?'}, ${rep.bars.count} bars${rep.meta.barsRequested && rep.bars.count < rep.meta.barsRequested * 0.98 ? ` (requested ${rep.meta.barsRequested} — the data source has no more history${rep.meta.src === 'mt5' ? `; MT5 also limits it by Tools → Options → Charts → Max bars in chart${MT5.maxbars ? ` (now ${MT5.maxbars})` : ''}` : ''})` : ''} ${new Date(rep.bars.from * 1000).toISOString().slice(0, 10)}…${new Date(rep.bars.to * 1000).toISOString().slice(0, 10)}; costs: ${rep.costs.source}, spread ${f(rep.costs.spread, 4)}, slip ${f(rep.costs.slip, 4)}/side, comm ${f(rep.costs.commPct, 3)}%/side`);
   if (rep.meta.dataNote) L.push(`data source: ${rep.meta.dataNote} (the chart itself shows the broker's quotes)`);
   L.push(`grid: ${rep.grid.axes.map(a => `${a.label}=[${a.values.join(',')}]`).join(' × ')} = ${rep.grid.total} runs; trials counted for deflation: ${rep.trials} (incl. ${rep.meta.prevTrials} earlier runs of this strategy on any symbol/timeframe)`);
   if (rep.region) {
@@ -1587,6 +1587,7 @@ function jrRecorder(b) {
     else if (ev.type === 'script') j.events.push({ t, k: 'script', name: ev.name || '' });
     else if (ev.type === 'chart') j.events.push({ t, k: 'chart', symbol: ev.symbol, interval: ev.interval });
     else if (ev.type === 'error') j.events.push({ t, k: 'error', text: String(ev.text || '').slice(0, 2000) });
+    else if (ev.type === 'stats') j.events.push({ t, k: 'stats', ms: ev.ms, turns: ev.turns, tools: ev.tools, longest: ev.longest, denied: ev.denied, costUsd: ev.costUsd, tokens: ev.tokens });
     else if (ev.type === 'validation' && ev.report) {
       const job = jrId(ev.job) || 'v' + t.toString(36);
       try { fs.writeFileSync(path.join(JREP_DIR, `${job}.json`), JSON.stringify(ev.report)); } catch { /* disk */ }
@@ -1607,6 +1608,54 @@ function jrRecorder(b) {
   };
   rec.finish = () => { const st = live.get(id); if (st && st.ccSession && j.ccSession !== st.ccSession) { j.ccSession = st.ccSession; dirty = true; } flush(); };
   return rec;
+}
+// create / update a Watch signal (the Watch panel and Panda's `watch-add`): the script must run on current data first
+async function watchSave(b) {
+  const code = String(b.code || ''); if (!code.trim()) return { ok: false, error: 'нет кода скрипта' };
+  const symbol = String(b.symbol || '').toUpperCase().trim(), interval = normTf(b.interval);
+  if (!symbol || !interval) return { ok: false, error: 'нужны символ и таймфрейм' };
+  const old = b.id ? W.list.find(x => x.id === b.id) : null;
+  const w = { id: old ? old.id : 'w' + Date.now().toString(36), name: String(b.name || 'Сигнал').slice(0, 80), symbol, interval, code, inputs: b.inputs && typeof b.inputs === 'object' ? b.inputs : {},
+    onAlerts: b.onAlerts !== false, onMarkers: !!b.onMarkers, onStrategy: !!b.onStrategy, telegram: b.telegram !== false, enabled: b.enabled !== false,
+    created: old ? old.created : Date.now(), lastBar: 0, fired: old ? old.fired || 0 : 0, lastFire: old ? old.lastFire || null : null, error: null };
+  try {
+    const r = await evalWatch(w, { force: true });
+    w.lastBar = r.closedT; w.lastCheck = Date.now(); // start from the current bar: no alerts for history
+    if (old) Object.assign(old, w); else W.list.push(w);
+    saveWatches();
+    return { ok: true, watch: watchPublic(w), probe: { title: r.title, barTime: r.closedT, hits: r.hits } };
+  } catch (e) { return { ok: false, error: e.message }; }
+}
+// Panda's memory of earlier checks: `ql.mjs journal [query|YouTube link]` → past chats with their verdicts and the last advice
+function journalForAgent(q, exceptId) {
+  const ytId = (String(q || '').match(/(?:v=|youtu\.be\/|shorts\/|live\/)([\w-]{11})/) || [])[1] || '';
+  const ql = String(q || '').toLowerCase().trim();
+  const vt = v => v ? (typeof v === 'object' ? (v.title || v.code || '') : String(v)) : '';
+  const day = t => new Date(t).toISOString().slice(0, 10);
+  const rows = [];
+  let total = 0;
+  for (const it of jrList()) {
+    if (it.id === exceptId) continue;
+    const j = jrLoad(it.id); if (!j) continue;
+    const ev = j.events || [];
+    total += ev.filter(e => e.k === 'validation').length;
+    const hit = !ql ? true : ytId ? (ev.some(e => e.k === 'video' && e.id === ytId) || String(j.title).includes(ytId) || ev.some(e => e.k === 'user' && String(e.text).includes(ytId)))
+      : (String(j.title).toLowerCase().includes(ql) || ev.some(e => (e.k === 'user' || e.k === 'ai') && String(e.text).toLowerCase().includes(ql)));
+    if (!hit) continue;
+    const vids = ev.filter(e => e.k === 'video'), vals = ev.filter(e => e.k === 'validation'), lastAi = ev.filter(e => e.k === 'ai').pop();
+    const xc = ev.filter(e => e.k === 'crosscheck').pop(), exm = ev.filter(e => e.k === 'examples').pop();
+    const L = [`• ${day(j.created)} · ${j.symbol || ''} ${j.interval || ''} · «${String(j.title).slice(0, 80)}»`];
+    if (vids.length) L.push(`  video: ${vids.map(v => `${v.title || v.id}${v.channel ? ' — ' + v.channel : ''}`).join('; ').slice(0, 200)}`);
+    if (vals.length) L.push(`  validations: ${vals.length}, last verdict: ${vt(vals[vals.length - 1].verdict)}${vals[vals.length - 1].title ? ` («${String(vals[vals.length - 1].title).slice(0, 60)}»)` : ''}`);
+    if (exm) L.push(`  author's examples: ${vt(exm.verdict)}`);
+    if (xc) L.push(`  portability: ${vt(xc.verdict)}`);
+    if (lastAi) L.push(`  last advice: ${String(lastAi.text).replace(/\s+/g, ' ').slice(-420)}`);
+    rows.push({ t: j.updated || j.created, text: L.join('\n') });
+  }
+  rows.sort((a, b) => b.t - a.t);
+  const head = ql ? (ytId ? `Earlier chats with video ${ytId}: ${rows.length}` : `Earlier chats matching «${q}»: ${rows.length}`) : `Last chats (of ${jrList().length})`;
+  if (!rows.length) return `${head}. Nothing found — this has not been checked before.`;
+  return [`${head}. Validations recorded in all chats: ${total}.`, ...rows.slice(0, ql ? 8 : 10).map(r => r.text)].join('\n');
 }
 // videos checked in chats: the last video of each chat + the verdicts that followed it
 function videoList() {
@@ -1816,6 +1865,10 @@ async function agentTurnClaudeCode(body, emit) {
     });
     const timer = setTimeout(() => { child.kill(); reject(new Error('Claude Code: превышен таймаут')); }, body.mode === 'research' ? Math.max(CFG.agentTimeoutMs, 30 * 60 * 1000) : CFG.agentTimeoutMs);
     let buf = '', errBuf = '', finalResult = null;
+    // what the turn spent: tool calls by kind, the longest step, denials — shown under the reply and kept in the journal
+    const ST = { t0: Date.now(), last: Date.now(), lastName: 'think', tools: {}, longest: { name: '', ms: 0 } };
+    const stepEnd = name => { const now = Date.now(), ms = now - ST.last; if (ms > ST.longest.ms) ST.longest = { name: ST.lastName, ms }; ST.last = now; ST.lastName = name; };
+    const toolKind = (name, cmd) => { if (name !== 'Bash' && name !== 'PowerShell') return name; const m = String(cmd).match(/ql\.mjs\s+([a-z-]+)/); return m ? m[1] : 'shell'; };
     child.stdout.on('data', chunk => {
       buf += chunk.toString('utf8');
       let i;
@@ -1830,12 +1883,13 @@ async function agentTurnClaudeCode(body, emit) {
             if (b.type === 'tool_use') {
               const cmd = b.input && (b.input.command || b.input.file_path) || '';
               console.log(`Panda tool: ${b.name} ${String(cmd).slice(0, 200)}`);
+              const kind = toolKind(b.name, cmd); ST.tools[kind] = (ST.tools[kind] || 0) + 1; stepEnd(kind);
               emit({ type: 'status', text: b.name === 'Bash' ? (String(cmd).includes(' run ') ? 'Запускаю код на графике…' : `> ${cmd}`) : `${b.name} ${path.basename(String(cmd))}` });
             }
           }
         }
         if (ev.type === 'result') {
-          finalResult = ev;
+          finalResult = ev; stepEnd('');
           // a refused tool call is the most common "Panda can't run code" cause — keep it in the log for diagnostics
           for (const d of (ev.permission_denials || []).slice(0, 5)) console.log(`Panda: permission denied → ${d.tool_name} ${JSON.stringify(d.tool_input || {}).slice(0, 200)}`);
           if ((ev.permission_denials || []).length) AG.lastDenied = { at: Date.now(), tool: ev.permission_denials[0].tool_name, input: JSON.stringify(ev.permission_denials[0].tool_input || {}).slice(0, 200), recovered: ev.subtype === 'success' && !ev.is_error };
@@ -1846,6 +1900,12 @@ async function agentTurnClaudeCode(body, emit) {
     child.on('error', e => { clearTimeout(timer); reject(new Error(`Не удалось запустить "${CFG.claudeBin}": ${e.message}. Установи Claude Code и залогинься (см. README).`)); });
     child.on('close', code => {
       clearTimeout(timer);
+      if (finalResult) {
+        const u = finalResult.usage || {};
+        emit({ type: 'stats', ms: Date.now() - ST.t0, turns: finalResult.num_turns || 0, tools: ST.tools, longest: ST.longest.ms >= 1000 ? ST.longest : null,
+          denied: (finalResult.permission_denials || []).length, costUsd: Number.isFinite(finalResult.total_cost_usd) ? finalResult.total_cost_usd : null,
+          tokens: (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) || null });
+      }
       if (finalResult && finalResult.is_error) return reject(new Error(`Claude Code: ${finalResult.result || finalResult.subtype || 'error'}`));
       if (code !== 0 && !finalResult) return reject(new Error(`Claude Code завершился с кодом ${code}: ${(errBuf || buf).slice(0, 800)}`));
       resolve();
@@ -2774,24 +2834,7 @@ const server = http.createServer(async (req, res) => {
       const since = Number(url.searchParams.get('since') || 0);
       return sendJSON(res, 200, { events: W.events.filter(e => e.t > since && !e.test), now: Date.now() });
     }
-    if (req.method === 'POST' && url.pathname === '/api/watch/save') {
-      const b = await readBody(req);
-      const code = String(b.code || ''); if (!code.trim()) return sendJSON(res, 200, { ok: false, error: 'нет кода скрипта' });
-      const symbol = String(b.symbol || '').toUpperCase().trim(), interval = normTf(b.interval);
-      if (!symbol || !interval) return sendJSON(res, 200, { ok: false, error: 'нужны символ и таймфрейм' });
-      const old = b.id ? W.list.find(x => x.id === b.id) : null;
-      const w = { id: old ? old.id : 'w' + Date.now().toString(36), name: String(b.name || 'Сигнал').slice(0, 80), symbol, interval, code, inputs: b.inputs && typeof b.inputs === 'object' ? b.inputs : {},
-        onAlerts: b.onAlerts !== false, onMarkers: !!b.onMarkers, onStrategy: !!b.onStrategy, telegram: b.telegram !== false, enabled: b.enabled !== false,
-        created: old ? old.created : Date.now(), lastBar: 0, fired: old ? old.fired || 0 : 0, lastFire: old ? old.lastFire || null : null, error: null };
-      // validate once on current data: the script must run and we report what it would see on the last closed bar
-      try {
-        const r = await evalWatch(w, { force: true });
-        w.lastBar = r.closedT; w.lastCheck = Date.now(); // start from the current bar: no alerts for history
-        if (old) Object.assign(old, w); else W.list.push(w);
-        saveWatches();
-        return sendJSON(res, 200, { ok: true, watch: watchPublic(w), probe: { title: r.title, barTime: r.closedT, hits: r.hits } });
-      } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
-    }
+    if (req.method === 'POST' && url.pathname === '/api/watch/save') return sendJSON(res, 200, await watchSave(await readBody(req)));
     if (req.method === 'POST' && url.pathname === '/api/watch/delete') {
       const b = await readBody(req); const n = W.list.length; W.list = W.list.filter(x => x.id !== b.id); saveWatches();
       return sendJSON(res, 200, { ok: W.list.length < n });
@@ -2882,6 +2925,10 @@ const server = http.createServer(async (req, res) => {
       }
     }
     // Panda: `node ql.mjs validate --file spec.json` — honest grid validation of a strategy on the chat's chart
+    if (req.method === 'POST' && url.pathname === '/api/agent/journal') {
+      const b = await readBody(req);
+      return sendJSON(res, 200, { ok: true, summary: journalForAgent(String(b.q || '').slice(0, 300), jrId(b.sid)) });
+    }
     if (req.method === 'POST' && url.pathname === '/api/agent/history') {
       const b = await readBody(req); const st = liveFor(b.sid);
       const symbol = String(b.symbol || (st && st.chart && st.chart.symbol) || '').toUpperCase(), interval = normTf(b.interval || (st && st.chart && st.chart.interval));
@@ -2900,7 +2947,7 @@ const server = http.createServer(async (req, res) => {
           h.result = `${symbol} ${interval}: broker ${broker.length} bars${broker.length ? ` (${d(broker[0].openTime)}…${d(broker[broker.length - 1].openTime)})` : ''}; `
             + (deep ? `quote archive ${deep.length} bars (${d(deep[0].openTime)}…${d(deep[deep.length - 1].openTime)}) — cached; validate/crosscheck on this symbol/TF now use it automatically (the chart keeps the broker's quotes).` : 'the archive has no more history than the broker.');
           h.state = 'done';
-        })().catch(e => { h.state = 'error'; h.error = e.message; });
+        })().catch(e => { h.state = 'error'; h.error = e.message; console.log(`history: ${symbol} ${interval} archive failed: ${e.message}`); });
       }
       const t0 = Date.now();
       while (h.state === 'running' && Date.now() - t0 < 100000) await new Promise(r => setTimeout(r, 500));
@@ -3170,6 +3217,35 @@ const server = http.createServer(async (req, res) => {
       const b = await readBody(req); const st = liveFor(b.sid);
       if (st && st.emit) st.emit({ type: 'draw-clear' });
       return sendJSON(res, 200, { ok: true, summary: 'Removed drawings previously made by Panda' });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/agent/watch-add') {
+      const b = await readBody(req); const st = liveFor(b.sid);
+      if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
+      const code = String(b.code || (st.lastGood && st.lastGood.code) || '');
+      if (!code) return sendJSON(res, 200, { ok: false, error: 'no script yet: run one first or pass a .pine file' });
+      if (!/\balert(condition)?\s*\(/.test(code) && !/\bstrategy\s*\(/.test(code)) return sendJSON(res, 200, { ok: false, error: 'the script has no alert() / alertcondition() and is not a strategy() — Watch would never fire. Add alert() on bar close first.' });
+      const name = String(b.name || (code.match(/^\s*(?:indicator|strategy)\s*\(\s*(?:title\s*=\s*)?["']([^"']+)/m) || [])[1] || 'Сигнал').slice(0, 80);
+      const r = await watchSave({ code, name, symbol: st.chart.symbol, interval: st.chart.interval, onStrategy: /\bstrategy\s*\(/.test(code) && !/\balert(condition)?\s*\(/.test(code) });
+      if (!r.ok) return sendJSON(res, 200, r);
+      const t = tg();
+      if (st.emit) st.emit({ type: 'watch', watch: r.watch });
+      return sendJSON(res, 200, { ok: true, summary: `Watch signal «${r.watch.name}» is ON for ${st.chart.symbol} ${st.chart.interval}: checked on every closed bar, even with the app window closed. Notifications: ${t.token && t.chatId ? 'Telegram + app' : 'app only — Telegram is not set up (Watch panel → bell icon)'}. On the last closed bar it would${r.probe.hits && r.probe.hits.length ? '' : ' not'} fire.` });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/agent/layout') {
+      const b = await readBody(req); const st = liveFor(b.sid);
+      const id = String(b.layout || '').trim();
+      if (!['1', '2h', '2v', '3', '4', '6', '8'].includes(id)) return sendJSON(res, 200, { ok: false, error: 'usage: layout <1|2h|2v|3|4|6|8>' });
+      if (st && st.emit) st.emit({ type: 'layout', layout: id });
+      return sendJSON(res, 200, { ok: true, summary: `Screen layout is now ${id === '1' ? 'one chart' : id}. Each chart keeps its own symbol/TF; you keep working on the active chart (the one the user clicked).` });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/agent/replay') {
+      const b = await readBody(req); const st = liveFor(b.sid);
+      if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
+      const q = String(b.at || '').trim();
+      const back = /^\d+$/.test(q) ? Number(q) : null, t = back === null ? Date.parse(q.replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(q) ? '' : 'Z')) : NaN;
+      if (back === null && !Number.isFinite(t)) return sendJSON(res, 200, { ok: false, error: 'usage: replay <bars back, e.g. 300> | replay "2026-11-20 08:00" (UTC)' });
+      if (st.emit) st.emit({ type: 'replay', back, t: Number.isFinite(t) ? Math.floor(t / 1000) : null });
+      return sendJSON(res, 200, { ok: true, summary: `Bar Replay started on the user's chart ${st.chart.symbol} ${st.chart.interval} ${back !== null ? `${back} bars back` : `at ${q} UTC`}. The user plays it with Space / → and trades with Shift+B / Shift+S; tell them that.` });
     }
     if (req.method === 'POST' && url.pathname === '/api/agent/chart') {
       const b = await readBody(req);

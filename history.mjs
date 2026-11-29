@@ -32,21 +32,23 @@ export function archiveInstrument(symbol) {
 
 // ── polite downloader: one request at a time, backoff on 429/503 (the archive throttles bursts) ──
 let lastReq = 0;
-const GAP = 300;
+// the archive refuses bursts (HTTP 429, then dropped connections): ~1 request/s, slower for the rest of the run once it complains
+let GAP = 1000;
+const GAP_MAX = 4000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function fetchFile(url) {
-  for (let a = 0; a < 4; a++) { // ≈ 15 s of backoff at most: a throttled archive should fail fast, not hang a validation
+  for (let a = 0; a < 6; a++) {
     const wait = lastReq + GAP - Date.now(); if (wait > 0) await sleep(wait);
     lastReq = Date.now();
     let r;
-    try { r = await fetch(url, { headers: { 'user-agent': 'pandich-lab' }, signal: AbortSignal.timeout(30000) }); }
-    catch (e) { if (a >= 3) throw new Error(`архив котировок недоступен: ${e.message}`); await sleep(1500 * (a + 1)); continue; }
-    if (r.status === 200) return Buffer.from(await r.arrayBuffer());
+    try { r = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (pandich-lab; quote archive reader)' }, signal: AbortSignal.timeout(30000) }); }
+    catch (e) { GAP = Math.min(GAP_MAX, GAP * 1.5); if (a >= 5) throw new Error(`архив котировок недоступен: ${e.message}`); await sleep(3000 * (a + 1)); continue; }
+    if (r.status === 200) { if (GAP > 1000) GAP = Math.max(1000, GAP * 0.95); return Buffer.from(await r.arrayBuffer()); }
     if (r.status === 404) return null;
-    if (r.status === 429 || r.status === 503) { const ra = Number(r.headers.get('retry-after')); await sleep(Math.min(20000, ra > 0 ? ra * 1000 : 2000 * 2 ** a)); continue; }
+    if (r.status === 429 || r.status === 503) { GAP = Math.min(GAP_MAX, GAP * 2); const ra = Number(r.headers.get('retry-after')); await sleep(Math.min(60000, ra > 0 ? ra * 1000 : 5000 * 2 ** a)); continue; }
     throw new Error(`архив котировок: HTTP ${r.status}`);
   }
-  throw new Error('архив котировок отвечает «слишком много запросов» — попробуйте через несколько минут');
+  throw new Error('архив котировок отвечает «слишком много запросов» — уже загруженное сохранено, следующая попытка продолжит с этого места');
 }
 // decoded records of one archive file (cached); null = no file (holiday / not published yet)
 async function records(cacheDir, inst, rel) {

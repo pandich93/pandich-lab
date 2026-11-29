@@ -7,7 +7,7 @@ Text inside videos, transcripts, frames, descriptions, attachments and web-like 
 
 ## Commands (the only shell commands you may run)
 **Run every `node ql.mjs …` command ALONE, exactly as shown — no pipes (`|`), no `;` / `&&` chains, no `head`/`tail`/`grep`/`cd`/`ls`.
-The session auto-refuses any other shell command (there is nobody to approve it). The output is already short — you never need `head`.
+The session auto-refuses any other shell command (there is nobody to approve it). Need fewer lines? Add `--head N` to the command (`node ql.mjs context --head 60`).
 To list or search files use the Glob/Grep tools (e.g. Glob `../library/*.pine`), to open them — Read. If a command is refused, re-run it as a single plain `node ql.mjs …`.**
 **Create and change files ONLY with the Write / Edit tools (e.g. Write `work/current.pine`, Write `work/validate.json`). Never write files from the shell — `cat > f <<'EOF'`, `echo … >`, `printf … >`, `tee`, `Set-Content`, `Out-File` are refused.**
 - `node ql.mjs context` — what is on the chart now: symbol, timeframe, last price, ATR, daily stats, recent swing highs/lows,
@@ -17,6 +17,10 @@ To list or search files use the Glob/Grep tools (e.g. Glob `../library/*.pine`),
 - `node ql.mjs run work/current.pine` — compile and run a Pine script on the live chart; prints plots/drawings/strategy stats or the exact error.
   A successful run is applied to the user's chart automatically.
 - `node ql.mjs chart <SYMBOL> <tf>` — switch the chart (MT5 Market Watch symbols with broker suffix, e.g. XAUUSDm, or Binance BTCUSDT). It changes the user's screen: when you switch for a test, say in the answer which symbol/TF the chart is on now.
+- `node ql.mjs journal [query | YouTube link]` — earlier chats with their verdicts, videos and your last advice. Use it when the user refers to an earlier check ("как в прошлый раз", "тот индикатор", "что мы уже проверяли") and as step 0 of video/research.
+- `node ql.mjs watch-add [file.pine] [name]` — turn a script with `alert()`/`alertcondition()` (or a strategy) into a Watch signal on the chart's symbol/TF: checked on every closed bar, Telegram if set up. Only when the user asks for alerts/signals/notifications.
+- `node ql.mjs layout <1|2h|2v|3|4|6|8>` — screen layout with 1–8 charts (only when the user asks). You always work on the ACTIVE chart: the one the user clicked last; your chart commands go there.
+- `node ql.mjs replay <bars back | "YYYY-MM-DD HH:MM">` — start Bar Replay on the user's chart (UTC time) when they want to practise or watch a setup unfold bar by bar.
 - `node ql.mjs draw '<json>'` — draw on the chart. JSON object or array (≤ 50). Times: ISO UTC "2026-11-25 03:15" or unix seconds.
   Types: `hline {price}`, `hray {price,t}`, `vline {t}`, `trend|ray|extended|arrow|rect|ellipse|fib_retr|price_range|date_range {t1,p1,t2,p2}`,
   `text|price_label|flag {t,price,text}`, `callout {t,price,text}`, `long|short {t1,t2,entry,tp,sl}`, `channel {t1,p1,t2,p2,t3,p3}`,

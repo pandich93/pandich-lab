@@ -589,7 +589,8 @@ function hitTest(x, y) {
 }
 
 // ───────── persistence / history ─────────
-const keyOf = () => 'ql.draw.' + (QL.getSymbol() || 'X');
+// drawings belong to the symbol; with "sync drawings" off in the layout menu each extra chart keeps its own set
+const keyOf = () => { const A = window.QLApp; let own = false; try { own = !!(A && A.EMBED && !A.mcCfg().sync.draw); } catch { /* standalone */ } return (own ? `ql.c${A.CELL}.draw.` : 'ql.draw.') + (QL.getSymbol() || 'X'); };
 const serialize = () => JSON.stringify(D.items.map(({ id, type, pts, style, locked, hidden }) => ({ id, type, pts, style, locked, hidden })));
 function save() { store.set(keyOf(), JSON.parse(serialize())); window.dispatchEvent(new CustomEvent('ql:drawings')); }
 function snapshot() { D.undo.push(serialize()); if (D.undo.length > 100) D.undo.shift(); D.redo = []; }
@@ -598,6 +599,7 @@ function undo() { if (!D.undo.length) return; D.redo.push(serialize()); restore(
 function redo() { if (!D.redo.length) return; D.undo.push(serialize()); restore(D.redo.pop()); }
 // another chart of this tab (multi-chart cell) or another tab edited drawings of the same symbol → pick them up
 window.addEventListener('storage', e => {
+  if (e.key === 'ql.mc' && keyOf() !== D.key) { D.key = null; loadForSymbol(); return; } // "sync drawings" switched in the layout menu
   if (e.key !== D.key || D.creating || D.drag) return;
   try { D.items = JSON.parse(e.newValue || '[]') || []; } catch { return; }
   if (D.selected) D.selected = D.items.find(x => x.id === D.selected.id) || null;

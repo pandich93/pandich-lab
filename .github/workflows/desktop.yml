@@ -65,6 +65,18 @@ jobs:
         run: |
           TARGET=$([ "$RUNNER_OS" = "Windows" ] && echo "--win --x64" || echo "--mac")
           npx electron-builder $TARGET --publish never
+      # the packaged app's own executable runs the bundled server (MOCK data): it must start, serve bars and run Pine
+      - name: Smoke test of the packaged app
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            APP=desktop/dist/win-unpacked; EXE="$APP/Pandich Lab.exe"; SRV="$APP/resources/server"
+          else
+            APP=$(find desktop/dist -maxdepth 2 -name "*.app" -type d | head -1)
+            EXE="$APP/Contents/MacOS/$(basename "$APP" .app)"; SRV="$APP/Contents/Resources/server"
+          fi
+          echo "app: $EXE"
+          ELECTRON_RUN_AS_NODE=1 "$EXE" desktop/smoke.mjs "$SRV"
       - uses: actions/upload-artifact@v4
         with:
           name: PandichLab-${{ runner.os }}

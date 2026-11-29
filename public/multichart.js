@@ -19,7 +19,7 @@ const LAYOUTS = {
   '6': { n: 6, areas: '"a b c" "d e f"', name: '6 — сетка 3×2' },
   '8': { n: 8, areas: '"a b c d" "e f g h"', name: '8 — сетка 4×2' },
 };
-const SYNC = [['symbol', 'Символ'], ['interval', 'Интервал'], ['cross', 'Перекрестие'], ['time', 'Время (прокрутка)']];
+const SYNC = [['symbol', 'Символ'], ['interval', 'Интервал'], ['cross', 'Перекрестие'], ['time', 'Время (прокрутка)'], ['draw', 'Рисунки на одинаковом символе']];
 const AREA = 'abcdefgh';
 const grid = $('mcGrid'), main = $('chartWrap');
 
@@ -77,6 +77,7 @@ function setActive(k) {
   if (tool && to) { try { from.setTool(null); } catch { /* cell gone */ } try { to.setTool(tool); } catch { /* not ready */ } }
   active = k; mark();
   if (window.QLDrawBar) window.QLDrawBar.refresh();
+  window.dispatchEvent(new CustomEvent('ql:active', { detail: { cell: k } }));
 }
 function engines() { const L = LAYOUTS[A.mcCfg().layout] || LAYOUTS['1'], o = []; for (let k = 1; k < L.n; k++) { const e = engine(k); if (e) o.push(e); } return o; }
 
@@ -86,7 +87,7 @@ function render() {
     Object.keys(LAYOUTS).map(id => `<button data-l="${id}" class="${cfg.layout === id ? 'on' : ''}" title="${LAYOUTS[id].name}">${icon(id)}</button>`).join('') +
     '</div><div class="pm-sep"></div><div class="pm-h">Синхронизировать между графиками</div>' +
     SYNC.map(([k, n]) => `<button data-s="${k}"><span class="chk ${cfg.sync[k] ? 'on' : ''}"></span>${n}</button>`).join('') +
-    '<div class="pm-sep"></div><div class="pm-empty">Каждый график — свой символ, ТФ, тип и скрипты. Panda и Pine-редактор работают с первым (левым верхним).</div>';
+    '<div class="pm-sep"></div><div class="pm-empty">Каждый график — свой символ, ТФ, тип и скрипты. Панель рисования, Panda и Pine-редактор работают с активным графиком (синяя рамка) — кликните по нужному.</div>';
   $('layoutPop').querySelectorAll('[data-l]').forEach(b => b.onclick = () => { store.set('ql.mc', { ...A.mcCfg(), layout: b.dataset.l }); apply(); render(); });
   $('layoutPop').querySelectorAll('[data-s]').forEach(b => b.onclick = () => {
     const c = A.mcCfg(); c.sync[b.dataset.s] = !c.sync[b.dataset.s]; store.set('ql.mc', c); render();
@@ -101,5 +102,5 @@ $('layoutBtn').onclick = e => {
 };
 document.addEventListener('click', e => { if (e.target.isConnected && !e.target.closest('#layoutPop') && !e.target.closest('#layoutBtn')) $('layoutPop').classList.add('hidden'); });
 apply();
-window.QLMulti = { apply, layouts: Object.keys(LAYOUTS), setActive, activeDraw: () => active ? engine(active) : null, engines, get active() { return active; } };
+window.QLMulti = { apply, layouts: Object.keys(LAYOUTS), setActive, activeDraw: () => active ? engine(active) : null, activeWin: () => { if (!active) return null; const el = cellEl(active), f = el && el.querySelector('iframe'); try { return f && f.contentWindow; } catch { return null; } }, engines, get active() { return active; } };
 })();

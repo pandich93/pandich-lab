@@ -2,9 +2,12 @@
    Click a rail icon = replace open panels; Shift+click = open alongside; click an open one = close. */
 (() => {
 'use strict';
-const A = window.QLApp, $ = id => document.getElementById(id);
-if (!A) { console.error('[panels] QLApp missing'); return; }
-const { S, api, esc, fmt, log } = A;
+const MAIN = window.QLApp, $ = id => document.getElementById(id);
+if (!MAIN) { console.error('[panels] QLApp missing'); return; }
+if (MAIN.EMBED) return; // an extra multi-chart cell: the main window's panels work on it when it is the active chart
+// A / S / W = the app, state and window of the ACTIVE chart (main page or a multi-chart cell) — they change on 'ql:active'
+let A = MAIN, S = MAIN.S, W = window;
+const { api, esc, fmt, log } = MAIN;
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
@@ -435,7 +438,7 @@ function registerPine(monaco, meta) {
 // ───────── Object tree ─────────
 function renderTree() {
   const el = els.tree && els.tree.querySelector('[data-body]'); if (!el || !open.includes('tree')) return;
-  const D = window.QLDraw;
+  const D = W.QLDraw;
   const tools = D ? Object.fromEntries(D.tools().map(t => [t.id, t.name])) : {};
   const drawings = D ? D.list() : [], selD = D ? D.selectedId() : null;
   const row = (cls, name, sub, btns, attrs) => `<div class="tr ${cls}" ${attrs}><span class="tn" title="${esc(name)}">${esc(name)}</span>${sub ? `<span class="ts">${esc(sub)}</span>` : ''}<div class="spacer"></div>${btns}</div>`;
@@ -491,16 +494,42 @@ function renderData() {
   }
   el.innerHTML = html;
 }
-A.chart.subscribeCrosshairMove(param => {
-  dwTime = param && param.time !== undefined && param.point ? param.time : null;
-  if (open.includes('data') && !dwPending) { dwPending = true; requestAnimationFrame(renderData); }
-});
+const crossSubs = new WeakSet();
+function watchCross(app) {
+  if (!app || !app.chart || crossSubs.has(app.chart)) return; crossSubs.add(app.chart);
+  app.chart.subscribeCrosshairMove(param => {
+    if (app !== A) return;
+    dwTime = param && param.time !== undefined && param.point ? param.time : null;
+    if (open.includes('data') && !dwPending) { dwPending = true; requestAnimationFrame(renderData); }
+  });
+}
+watchCross(A);
 
 // ───────── events + toolbar hooks ─────────
-window.addEventListener('ql:render', () => { renderTree(); renderData(); renderStrategy(); updateRunButton(); });
-window.addEventListener('ql:drawings', renderTree);
-window.addEventListener('ql:drawsel', () => { if (open.includes('tree')) renderTree(); });
-window.addEventListener('ql:log', () => { if (open.includes('editor')) renderLogs(); });
+const onRender = () => { renderTree(); renderData(); renderStrategy(); updateRunButton(); };
+const onDrawSel = () => { if (open.includes('tree')) renderTree(); };
+const onLog = () => { if (open.includes('editor')) renderLogs(); };
+function hook(w, on) {
+  const f = on ? 'addEventListener' : 'removeEventListener';
+  try { w[f]('ql:render', onRender); w[f]('ql:drawings', renderTree); w[f]('ql:drawsel', onDrawSel); w[f]('ql:log', onLog); } catch { /* cell gone */ }
+}
+hook(window, true);
+// the user clicked another chart of the layout → the editor, object tree and data window follow it
+function retarget() {
+  let w = window;
+  try { const cw = window.QLMulti && window.QLMulti.activeWin && window.QLMulti.activeWin(); if (cw && cw.QLApp) w = cw; } catch { /* cell not ready */ }
+  if (w === W) return;
+  if (W !== window) hook(W, false);
+  W = w; A = w.QLApp || MAIN; S = A.S;
+  if (W !== window) hook(W, true);
+  watchCross(A);
+  if (E.linked && !S.scripts.some(x => x.id === E.linked)) {
+    E.linked = null;
+    log(`Редактор работает с графиком ${(A.CELL || 0) + 1}: текст остался, «Запустить» добавит его на этот график`, 'info', 'editor');
+  }
+  onRender();
+}
+window.addEventListener('ql:active', retarget);
 const addBtn = $('addScriptBtn'); if (addBtn) addBtn.onclick = () => newScript();
 const edBtn = $('editorBtn'); if (edBtn) edBtn.onclick = e => toggle('editor', e.shiftKey);
 

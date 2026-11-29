@@ -119,6 +119,12 @@ Pandich Lab is a local app: an AI chat called **Panda** (Claude) on the left, a 
 - **Describe an idea in plain words.** Panda writes Pine Script v6, runs it on the current chart through [PineTS](https://www.npmjs.com/package/pinets), reads the errors, fixes them and draws the result. You can paste the code into TradingView.
 - **Validate a strategy honestly before risking money.** Not "the best parameters" but the stable region of the grid and its average; a correction for the number of trials (deflated Sharpe); out-of-sample walk-forward; Monte Carlo; the broker's per-bar spread and slippage. The result is a plain verdict: "no significant edge", "needs more checks" or "forward-test on demo".
 - **Research mode.** Ask Panda to test several ideas in a row — each goes through the same honest check and the results are collected in one summary.
+- **Strategy from a YouTube video.** Paste a link. Panda reads the transcript and looks at key frames, writes a rule card (what the author said, what Panda had to assume), builds the strategy with the author's markup on the chart and runs the full check.
+- **Checks beyond the backtest:**
+  - *Author's examples* — the trades shown in the video are found on the chart and compared with what the strategy actually does at those moments.
+  - *Portability* — the same rules on other symbols and timeframes: does the result survive outside the market they were tuned on?
+  - *Repaint check* — does the script change its past signals or draw markup after the fact?
+  - *Paper forward test* — frozen inputs run on every closed bar; the journal is compared with the backtest.
 
 Features:
 

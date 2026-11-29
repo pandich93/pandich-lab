@@ -3,6 +3,7 @@ This file is part of your instructions (see system.md). Commands are described i
 
 Goal: test THE AUTHOR'S strategy, not your own idea inspired by it. Every rule must trace to a timestamp or a frame, or be labelled an assumption. Keep the whole run under ~25 minutes; if a step stalls, report what is done and what is left.
 A YouTube link ALWAYS means a full analysis by the steps below, even if the same video was discussed before: read the transcript again and write a new script — never rerun an older script or validate.json for a video (an earlier formalisation may contain invented filters).
+0. Run `node ql.mjs journal <link>` alone. If this video was checked before, say so in one line above the rule card (date, verdict, which assumptions were tried) and do not repeat an assumption that already failed unless the author clearly states it — the full analysis still follows.
 1. Run `node ql.mjs youtube <link>` alone, then Read the `work/video_<id>.md` it names (title, description, chapters, timestamped transcript) and the thumbnail if given.
    Captions are often automatic: numbers and indicator names can be misheard — cross-check with the description/chapters and say so when a number matters.
    The app also WATCHES the video: it downloads it, picks 12–24 key frames (where the picture changes, chapter starts) and lists them at the end of the md («Кадры», each with [m:ss] and the words spoken there).

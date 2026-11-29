@@ -16,6 +16,11 @@
 //   node ql.mjs forward-start [file.pine]     paper forward test of a strategy with frozen inputs (runs on every closed bar)
 //   node ql.mjs forward-status                all forward tests: journal vs backtest, verdict
 //   node ql.mjs youtube <link>                YouTube video → work/video_<id>.md (description, chapters, transcript)
+//   node ql.mjs journal [query | YouTube link]  earlier chats: verdicts, videos, last advice (was this checked before?)
+//   node ql.mjs watch-add [file.pine] [name]   turn the script's alerts into a Watch signal (every closed bar, Telegram)
+//   node ql.mjs layout <1|2h|2v|3|4|6|8>       screen layout: 1 to 8 charts
+//   node ql.mjs replay <bars back | "YYYY-MM-DD HH:MM">  start Bar Replay on the user's chart
+//   any command + --head N                     print only the first N lines of the answer
 // Env (set by server when it spawns claude): QL_PORT, QL_SID
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,9 +33,17 @@ async function post(p, body) {
   const r = await fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sid: SID, ...body }) });
   return r.json();
 }
-const out = r => { console.log(r.ok ? r.summary : `ERROR: ${r.error}`); process.exit(r.ok ? 0 : 1); };
+// --head N (any command): print only the first N lines of the answer — instead of `| head`, which the session refuses
+const argv = process.argv.slice(2);
+let HEAD = 0;
+{ const i = argv.indexOf('--head'); if (i >= 0) { HEAD = Math.max(1, parseInt(argv[i + 1], 10) || 40); argv.splice(i, 2); } }
+const clip = t => {
+  const s = String(t ?? ''); if (!HEAD) return s;
+  const lines = s.split('\n'); return lines.length <= HEAD ? s : lines.slice(0, HEAD).join('\n') + `\n… (${lines.length - HEAD} more lines — run again without --head to see them)`;
+};
+const out = r => { console.log(clip(r.ok ? r.summary : `ERROR: ${r.error}`)); process.exit(r.ok ? 0 : 1); };
 
-const [cmd, ...rest] = process.argv.slice(2);
+const [cmd, ...rest] = argv;
 try {
   if (cmd === 'run' && rest[0]) {
     out(await post('/api/agent/run', { code: fs.readFileSync(path.resolve(rest[0]), 'utf8') }));
@@ -87,10 +100,19 @@ try {
     out(await post('/api/agent/forward-status', {}));
   } else if (cmd === 'youtube' && rest[0]) {
     out(await post('/api/agent/youtube', { url: rest[0] }));
+  } else if (cmd === 'watch-add') {
+    const file = rest.find(x => /\.pine$/i.test(x)), name = rest.filter(x => x !== file).join(' ');
+    out(await post('/api/agent/watch-add', { code: file ? fs.readFileSync(path.resolve(file), 'utf8') : undefined, name: name || undefined }));
+  } else if (cmd === 'layout' && rest[0]) {
+    out(await post('/api/agent/layout', { layout: rest[0] }));
+  } else if (cmd === 'replay' && rest[0]) {
+    out(await post('/api/agent/replay', { at: rest.join(' ') }));
+  } else if (cmd === 'journal') {
+    out(await post('/api/agent/journal', { q: rest.join(' ') }));
   } else if (cmd === 'draw-clear') {
     out(await post('/api/agent/draw-clear', {}));
   } else {
-    console.log('Usage: node ql.mjs run <file.pine> | chart <SYMBOL> [tf] | context | bars <tf> [n] [SYMBOL] | draw \'<json>\' | draw --file f.json | draw-clear | validate --file spec.json | validate-status <id> | examples --file spec.json | examples-status <id> | crosscheck --file spec.json | crosscheck-status <id> | history [SYMBOL] [tf] [bars] | research-plan --file plan.json | research-skip <id> <reason> | research-summary | repaint [file.pine] [check] | repaint-status <id> | forward-start [file.pine] | forward-status | youtube <link>');
+    console.log('Usage: node ql.mjs run <file.pine> | chart <SYMBOL> [tf] | context | bars <tf> [n] [SYMBOL] | draw \'<json>\' | draw --file f.json | draw-clear | validate --file spec.json | validate-status <id> | examples --file spec.json | examples-status <id> | crosscheck --file spec.json | crosscheck-status <id> | history [SYMBOL] [tf] [bars] | research-plan --file plan.json | research-skip <id> <reason> | research-summary | repaint [file.pine] [check] | repaint-status <id> | forward-start [file.pine] | forward-status | youtube <link> | journal [query|link] | watch-add [file.pine] [name] | layout <id> | replay <bars|time>   (add --head N to any command to print only N lines)');
     process.exit(2);
   }
 } catch (e) {

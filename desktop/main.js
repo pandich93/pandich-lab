@@ -178,13 +178,24 @@ function createMain() {
   });
 }
 // Panda's own window (chat moved out of the main page): remembers its monitor, position, size and maximized state
+const onSomeScreen = b => !!b && screen.getAllDisplays().some(d => { const a = d.workArea; return b.x < a.x + a.width - 80 && b.x + b.width > a.x + 80 && b.y >= a.y - 20 && b.y < a.y + a.height - 80; });
 function chatWinOptions() {
   const o = { width: 560, height: 880, minWidth: 360, minHeight: 420, backgroundColor: '#131416', title: 'Panda — Pandich Lab', icon: ICON, autoHideMenuBar: true };
   const b = settings.chatBounds;
-  const visible = b && screen.getAllDisplays().some(d => { const a = d.workArea; return b.x < a.x + a.width - 80 && b.x + b.width > a.x + 80 && b.y >= a.y - 20 && b.y < a.y + a.height - 80; });
-  if (visible) Object.assign(o, { x: b.x, y: b.y, width: Math.max(360, b.width), height: Math.max(420, b.height) });
+  if (onSomeScreen(b)) Object.assign(o, { x: b.x, y: b.y, width: Math.max(360, b.width), height: Math.max(420, b.height) });
   return o;
 }
+// a window left on a monitor that was switched off / unplugged comes back to the main screen (it was invisible otherwise)
+function ensureOnScreen(w) {
+  if (!w || w.isDestroyed() || w.isMinimized() || w.isFullScreen()) return;
+  const b = w.getBounds(); if (onSomeScreen(b)) return;
+  const a = screen.getPrimaryDisplay().workArea, width = Math.min(b.width, a.width), height = Math.min(b.height, a.height);
+  if (w.isMaximized()) w.unmaximize();
+  w.setBounds({ x: a.x + Math.round((a.width - width) / 2), y: a.y + Math.round((a.height - height) / 2), width, height });
+  log(`window moved back on screen (${w.getTitle()})`);
+}
+const recheckScreens = () => setTimeout(() => { ensureOnScreen(S.chatWin); ensureOnScreen(S.win); }, 500);
+app.whenReady().then(() => { screen.on('display-removed', recheckScreens); screen.on('display-metrics-changed', recheckScreens); });
 function setupChatWin(w) {
   S.chatWin = w;
   if (settings.chatMax) w.maximize();
@@ -204,13 +215,13 @@ function setupChatWin(w) {
 function focusChat() {
   const w = S.chatWin; if (!w || w.isDestroyed()) return false;
   if (w.isMinimized()) w.restore();
-  w.show(); w.focus(); return true;
+  ensureOnScreen(w); w.show(); w.focus(); return true;
 }
 function showMain() {
   if (!settings.setupDone) { openSetup(); return; }
   if (!S.win) return;
   if (S.win.isMinimized()) S.win.restore();
-  S.win.show(); S.win.focus();
+  ensureOnScreen(S.win); S.win.show(); S.win.focus();
 }
 function openSetup() {
   if (S.setupWin) { S.setupWin.show(); S.setupWin.focus(); return; }

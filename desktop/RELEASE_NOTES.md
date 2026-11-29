@@ -2,6 +2,19 @@
 
 Раздел `## <версия>` попадает на страницу релиза GitHub (workflow Desktop build). Пиши человеческим языком: что изменилось для пользователя, без названий файлов и коммитов. Сначала по-русски, затем коротко по-английски.
 
+## 0.2.28
+
+- **Несколько графиков — всё работает с активным.** Кликните по графику (синяя рамка): Panda, Pine-редактор, дерево объектов, окно данных и Replay работают с ним. Panda пишет в чате, с каким графиком работает.
+- **Рисунки на одинаковом символе:** в меню раскладки можно выключить их синхронизацию — у каждого графика будет свой набор.
+- **Panda помнит прошлые проверки.** Перед разбором видео она смотрит, проверялось ли оно раньше, и не повторяет допущения, которые уже не сработали. В исследовании не берёт идеи, которые уже опровергнуты на этом рынке.
+- **Новые команды Panda:** включить сигнал Watch из скрипта, поменять раскладку экрана, запустить Replay с нужного места.
+- **Видно, на что ушло время:** во время ответа — текущий шаг и таймер, после ответа — время, число ходов, команды и самый долгий шаг.
+- **Архив котировок** качает спокойнее (не больше запроса в секунду, реже после отказа) — меньше ошибок «слишком много запросов». В отчёте проверки всегда указан источник данных.
+- **Исправлено:** окно чата, открытое на втором мониторе, после отключения монитора возвращается на основной экран; новый чат не переписывает скрипт, который выбрала Panda в прошлом чате; на пустой график больше не добавляется EMA 50 сам по себе.
+- Сборка теперь запускает собранное приложение перед выпуском: релиз не выйдет, если приложение не стартует.
+
+English: with several charts, Panda, the Pine editor, object tree, data window and Replay work on the active chart (blue border). Drawings on the same symbol can be kept separate per chart. Panda checks its journal before re-analysing a video or retesting an idea. New Panda commands: Watch signal from a script, screen layout, Replay from a given point. Turn timer and a summary of time, turns and commands after each reply. Gentler quote-archive downloads; the data source is shown in every validation report. Fixes: chat window returns on screen when a monitor is unplugged; a new chat doesn't overwrite the script Panda picked before; no automatic EMA 50 on an emptied chart. Releases are blocked if the packaged app doesn't start.
+
 ## 0.2.27
 
 - Несколько графиков на экране: левая панель инструментов рисования теперь работает для **активного** графика — того, по которому вы кликнули последним (у него тонкая синяя рамка), как в TradingView. Выбрали инструмент и кликнули по второму графику — рисуете на нём.
