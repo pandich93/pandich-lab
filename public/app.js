@@ -1047,7 +1047,14 @@ function popOutChat() {
   const t0 = Date.now();
   const iv = setInterval(() => {
     let d = null; try { d = w.document; } catch { /* navigating */ }
-    if (w.closed || Date.now() - t0 > 15000) { clearInterval(iv); if (POP.win === w && !POP.panel) { POP.win = null; try { w.close(); } catch { /* gone */ } } return; }
+    if (w.closed || Date.now() - t0 > 15000) {
+      clearInterval(iv);
+      if (POP.win === w && !POP.panel) {
+        POP.win = null; const timedOut = !w.closed; try { w.close(); } catch { /* gone */ }
+        if (timedOut) addMsg('err', '⚠ ' + esc(tPop('Отдельное окно открылось, но чат в него не перенёсся. Чат остаётся здесь — сообщите разработчику.')));
+      }
+      return;
+    }
     if (d && d.readyState === 'complete' && d.getElementById('chatHost')) { clearInterval(iv); attachPop(w); }
   }, 50);
 }

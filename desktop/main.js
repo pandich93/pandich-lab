@@ -198,7 +198,8 @@ function setupChatWin(w) {
   w.on('move', later); w.on('resize', later); w.on('maximize', later); w.on('unmaximize', later); w.on('close', save);
   w.on('closed', () => { clearTimeout(t); if (S.chatWin === w) S.chatWin = null; });
   w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url) && !url.startsWith(`http://127.0.0.1:${S.port}`)) shell.openExternal(url); return { action: 'deny' }; });
-  w.webContents.on('will-navigate', (e, url) => { e.preventDefault(); if (!url.startsWith(`http://127.0.0.1:${S.port}`)) shell.openExternal(url); });
+  // the popup's own first load (about:blank → chat.html) also passes through will-navigate: only foreign URLs are stopped
+  w.webContents.on('will-navigate', (e, url) => { if (url.startsWith(`http://127.0.0.1:${S.port}/chat.html`)) return; e.preventDefault(); if (!url.startsWith(`http://127.0.0.1:${S.port}`)) shell.openExternal(url); });
 }
 function focusChat() {
   const w = S.chatWin; if (!w || w.isDestroyed()) return false;
