@@ -968,6 +968,7 @@ window.QL_I18N_DICT = {
   "Вернуть Panda в окно графика": ["Bring Panda back to the chart window", "Panda'ni grafik oynasiga qaytarish"],
   "Не удалось открыть отдельное окно: всплывающие окна заблокированы. Разрешите их для этой страницы.": ["Could not open a separate window: pop-ups are blocked. Allow pop-ups for this page.", "Alohida oynani ochib bo'lmadi: qalqib chiquvchi oynalar bloklangan. Bu sahifa uchun ularga ruxsat bering."],
   "Отдельное окно открылось, но чат в него не перенёсся. Чат остаётся здесь — сообщите разработчику.": ["The separate window opened, but the chat did not move into it. The chat stays here — please report this to the developer.", "Alohida oyna ochildi, lekin chat unga o'tmadi. Chat shu yerda qoladi — dasturchiga xabar bering."],
+  "Новый чат: видео разбирается с нуля. Прошлый разговор — в истории.": ["New chat: the video is analysed from scratch. The previous conversation is in the history.", "Yangi chat: video noldan tahlil qilinadi. Oldingi suhbat — tarixda."],
   "Заблокированная команда": ["Blocked command", "Bloklangan buyruq"],
   "Отклонённая команда (Panda обошлась без неё)": ["Refused command (Panda continued without it)", "Rad etilgan buyruq (Panda usiz davom etdi)"],
   "Работает, но Panda не дали выполнить команду": ["Works, but Panda was not allowed to run a command", "Ishlayapti, lekin Panda'ga buyruqni bajarishga ruxsat berilmadi"],

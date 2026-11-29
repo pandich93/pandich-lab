@@ -1241,10 +1241,13 @@ async function applyAgentScript(targetRef, name, code, result) {
   window.QLPanels && window.QLPanels.onScriptChanged(s);
 }
 
+const YT_LINK = /(?:youtube\.com\/(?:watch|shorts|live)|youtu\.be\/)/i;
 async function send(text, opts = {}) {
   text = (text || '').trim();
   if ((!text && !S.attach.length) || S.busy) return;
   if (!text) text = ((window.QLI18n && window.QLI18n.t) || (x => x))(curTask === 'pic' ? 'Собери похожий индикатор по этой картинке' : 'Посмотри на вложение');
+  // a YouTube link always gets a fresh chat: an old conversation makes Panda reuse an earlier (possibly wrong) formalisation
+  if (YT_LINK.test(text) && msgs.querySelector('.msg')) { await newChat(); addMsg('note', esc(tPop('Новый чат: видео разбирается с нуля. Прошлый разговор — в истории.'))); }
   const atts = S.attach.slice(); S.attach = []; renderAttach();
   if ((opts.snap || TASKS[curTask].snap) && !atts.some(a => a.chart)) { try { atts.unshift({ kind: 'image', label: `${S.symbol} ${S.interval}`, dataUrl: chartSnapshot(), chart: true }); } catch (e) { log('snapshot: ' + e.message); } }
   $('prompt').value = ''; autoGrow();
@@ -1309,11 +1312,12 @@ async function send(text, opts = {}) {
 }
 $('sendBtn').onclick = () => send($('prompt').value);
 $('stopBtn').onclick = () => S.abort && S.abort.abort();
-$('newChatBtn').onclick = async () => {
+async function newChat() {
   await api('/api/reset', { sessionId: S.sessionId });
   S.sessionId = 'sess-' + Math.random().toString(36).slice(2); store.set('ql.session', S.sessionId);
   msgs.innerHTML = ''; setEmpty(true); examplesOpen = true; renderTasks();
-};
+}
+$('newChatBtn').onclick = newChat;
 renderTasks(); autoGrow();
 // a stored chat (journal) → the same markup as live messages
 function restoreChat(events, opts = {}) {

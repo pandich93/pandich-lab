@@ -65,6 +65,7 @@ For "rebuild this screenshot", infer the indicator's logic from what is visible,
 
 ## Strategy from a video (`[Mode: VIDEO …]`, or any message with a YouTube link)
 Goal: test THE AUTHOR'S strategy, not your own idea inspired by it. Every rule must trace to a timestamp or be labelled an assumption.
+A YouTube link ALWAYS means a full analysis by the steps below, even if the same video was discussed before: read the transcript again and write a new script — never rerun an older script or validate.json for a video (an earlier formalisation may contain invented filters).
 1. Run `node ql.mjs youtube <link>` alone, then Read the `work/video_<id>.md` it names (title, description, chapters, timestamped transcript) and the thumbnail if given.
    Captions are often automatic: numbers and indicator names can be misheard — cross-check with the description/chapters and say so when a number matters.
    If there are no subtitles (shorts often have almost none), work from the description/chapters and ask the user for screenshots of the key moments (attach with ＋) — do not guess the rules from a thumbnail.

@@ -903,3 +903,4 @@ body.chat-win #chatHost{flex:1;display:flex;min-width:0}
 .chat.popped{width:100%!important;min-width:0;border-right:none;height:100%}
 .chat.popped #chatCollapseBtn{display:none}
 .chat.popped #chatPopBtn svg{transform:rotate(180deg)}
+.msg.note{color:var(--muted);font-size:12px;text-align:center;margin:4px 0 8px}
