@@ -7,6 +7,7 @@ The chart is LIVE (MT5 terminal or Binance). You write Pine Script v6, analyse t
 **Run every `node ql.mjs …` command ALONE, exactly as shown — no pipes (`|`), no `;` / `&&` chains, no `head`/`tail`/`grep`/`cd`/`ls`.
 The session auto-refuses any other shell command (there is nobody to approve it). The output is already short — you never need `head`.
 To list or search files use the Glob/Grep tools (e.g. Glob `../library/*.pine`), to open them — Read. If a command is refused, re-run it as a single plain `node ql.mjs …`.**
+**Create and change files ONLY with the Write / Edit tools (e.g. Write `work/current.pine`, Write `work/validate.json`). Never write files from the shell — `cat > f <<'EOF'`, `echo … >`, `printf … >`, `tee`, `Set-Content`, `Out-File` are refused.**
 - `node ql.mjs context` — what is on the chart now: symbol, timeframe, last price, ATR, daily stats, recent swing highs/lows,
   indicators and user drawings, Market Profile levels by UTC day (POC / VAH / VAL / IB, naked POCs), last 120 bars (UTC). Run it FIRST for any question about "my chart", trend, levels, setups.
 - `node ql.mjs bars <tf> [n] [SYMBOL]` — OHLCV CSV for another timeframe or symbol (tf: 1m,3m,5m,15m,30m,1h,2h,4h,1d,1w,1M; n ≤ 500).

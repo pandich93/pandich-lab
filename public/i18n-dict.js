@@ -949,6 +949,7 @@ window.QL_I18N_DICT = {
   "Соседи ±1 шаг тоже в плюсе": ["Neighbours ±1 step also profitable", "Qo'shnilar ±1 qadam ham foydada"],
   "{0}% региона": ["{0}% of region", "hududning {0}%"],
   "Заблокированная команда": ["Blocked command", "Bloklangan buyruq"],
+  "Отклонённая команда (Panda обошлась без неё)": ["Refused command (Panda continued without it)", "Rad etilgan buyruq (Panda usiz davom etdi)"],
   "Работает, но Panda не дали выполнить команду": ["Works, but Panda was not allowed to run a command", "Ishlayapti, lekin Panda'ga buyruqni bajarishga ruxsat berilmadi"],
   "Скопируйте диагностику и отправьте разработчику — по ней видно, какая команда заблокирована.": ["Copy the diagnostics and send them to the developer — they show which command was blocked.", "Diagnostikani nusxalab, dasturchiga yuboring — unda qaysi buyruq bloklangani ko'rinadi."],
   "не ниже медианы": ["not below the median", "medianadan kam emas"],
