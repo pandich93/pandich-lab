@@ -2946,9 +2946,17 @@ const server = http.createServer(async (req, res) => {
         HJOBS.set(key, h);
         (async () => {
           let broker = []; try { broker = sourceFor(symbol) === 'mt5' ? await getBars(symbol, interval, want, true, VAL_MAX_BARS) : []; } catch { /* no MT5 → archive only */ }
-          const deep = await deepBars(symbol, interval, want, broker, t => { h.status = t; if (st && st.emit) st.emit({ type: 'status', text: t }); }, 900000);
           const d = x => new Date(x).toISOString().slice(0, 10);
-          h.result = `${symbol} ${interval}: broker ${broker.length} bars${broker.length ? ` (${d(broker[0].openTime)}…${d(broker[broker.length - 1].openTime)})` : ''}; `
+          const brokerLine = `${symbol} ${interval}: broker ${broker.length} bars${broker.length ? ` (${d(broker[0].openTime)}…${d(broker[broker.length - 1].openTime)})` : ''}`;
+          if (broker.length >= want) { h.result = `${brokerLine} — the broker already has the requested depth, validate uses it directly (no archive needed).`; h.state = 'done'; return; }
+          let deep = null;
+          try { deep = await deepBars(symbol, interval, want, broker, t => { h.status = t; if (st && st.emit) st.emit({ type: 'status', text: t }); }, 900000); }
+          catch (e) { // the archive refused: still say what the broker has, so the test can go on with that
+            console.log(`history: ${symbol} ${interval} archive failed: ${e.message}`);
+            h.result = `${brokerLine}; the quote archive failed: ${e.message}. Test on the broker's bars${MT5.maxbars ? ` (MT5 Max bars in chart = ${MT5.maxbars}; raising it in MT5 Tools → Options → Charts gives more)` : ''} and say the period; files downloaded so far are cached.`;
+            h.state = 'done'; return;
+          }
+          h.result = `${brokerLine}; `
             + (deep ? `quote archive ${deep.length} bars (${d(deep[0].openTime)}…${d(deep[deep.length - 1].openTime)}) — cached; validate/crosscheck on this symbol/TF now use it automatically (the chart keeps the broker's quotes).` : 'the archive has no more history than the broker.');
           h.state = 'done';
         })().catch(e => { h.state = 'error'; h.error = e.message; console.log(`history: ${symbol} ${interval} archive failed: ${e.message}`); });

@@ -199,6 +199,7 @@ app.whenReady().then(() => { screen.on('display-removed', recheckScreens); scree
 function setupChatWin(w) {
   S.chatWin = w;
   if (settings.chatMax) w.maximize();
+  setTimeout(() => ensureOnScreen(w), 300); // the page may pass remembered coordinates of a monitor that is gone now
   const save = () => {
     if (w.isDestroyed()) return;
     settings.chatMax = w.isMaximized();
