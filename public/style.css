@@ -928,3 +928,16 @@ body.chat-win #chatHost{flex:1;display:flex;min-width:0}
 .vl-badge.ok{background:rgba(38,166,154,.18);color:#4fd1c5}.vl-badge.bad{background:rgba(239,83,80,.18);color:#ff7b78}
 .vl-badge.warn{background:rgba(255,193,7,.15);color:#f5c451}.vl-badge.na{background:rgba(139,142,150,.18);color:var(--muted)}
 .vl-a{display:flex;gap:6px;flex-wrap:wrap}.vl-a a.st-chatbtn{text-decoration:none}
+/* drawing templates menu + visibility tab (0.2.26) */
+.dset{position:relative}
+.dset-menu{position:absolute;z-index:5;min-width:260px;max-height:320px;overflow:auto;background:#1e2026;border:1px solid #363940;border-radius:9px;padding:6px;box-shadow:0 10px 30px rgba(0,0,0,.45)}
+.dset-mi{display:block;width:100%;text-align:left;background:none;border:0;color:#d1d4dc;padding:7px 9px;border-radius:6px;cursor:pointer;font:inherit;font-size:13px}
+button.dset-mi:hover{background:#2a2d34}
+.dset-mi.muted{cursor:default;color:var(--muted)}
+.dset-save{display:flex;gap:6px;align-items:center;padding:4px}
+.dset-save input{flex:1;min-width:0;background:#131416;border:1px solid #363940;color:#d1d4dc;border-radius:6px;padding:5px 8px;font:inherit;font-size:13px}
+.dset-msep{height:1px;background:#2a2c31;margin:5px 2px}
+.dset-ti{display:flex;align-items:center}
+.dset-ti .dset-mi{flex:1}
+.dset-vis .dset-chk{min-width:110px}
+.dset-vis input[type=number]{width:72px}

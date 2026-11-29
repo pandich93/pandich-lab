@@ -57,7 +57,7 @@ chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } })
 const watermark = LWC.createTextWatermark(chart.panes()[0], { horzAlign: 'center', vertAlign: 'center', lines: [{ text: '', color: 'rgba(255,255,255,0.06)', fontSize: 40 }] });
 const markersApi = LWC.createSeriesMarkers(candles, []);
 // shared handle for drawings.js (drawing tools)
-window.QL = { chart, candles, getBars: () => S.bars, getSymbol: () => S.symbol };
+window.QL = { chart, candles, getBars: () => S.bars, getSymbol: () => S.symbol, getInterval: () => S.interval };
 let indicatorSeries = []; // ISeriesApi[] created for scripts
 let priceLines = [];      // { series, line }
 

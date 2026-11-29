@@ -549,7 +549,7 @@ function draw() {
   if (D.hideAll || !bars().length) return;
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip();
   for (const d of D.items.concat(D.creating ? [D.creating] : [])) {
-    if (d.hidden) continue;
+    if (d.hidden || (d !== D.creating && !visibleOnTf(d))) continue;
     const P = d.pts.map(toPx); if (P.some(q => q === null)) continue;
     const g = new G(ctx, w, h);
     render(d, P, g, d === D.selected || d === D.creating || d === D.hover);
@@ -575,7 +575,7 @@ function hitTest(x, y) {
     for (let i = 0; i < P.length; i++) if (P[i] && Math.hypot(P[i].x - x, P[i].y - y) <= 7) return { d: D.selected, anchor: i };
   }
   for (let k = D.items.length - 1; k >= 0; k--) {
-    const d = D.items[k]; if (d.hidden) continue;
+    const d = D.items[k]; if (d.hidden || !visibleOnTf(d)) continue;
     const P = d.pts.map(toPx); if (P.some(q => q === null)) continue;
     const g = new G(null, w, h); render(d, P, g, false);
     if (g.segs.some(s => distSeg(x, y, s) <= 5)) return { d, anchor: -1 };
@@ -829,9 +829,28 @@ function renderProps(focusText) {
 
 // ───────── templates (style defaults per tool) ─────────
 const DEF_KEY = type => 'ql.draw.def.' + type;
-const STYLE_KEYS = ['color', 'width', 'dash', 'fill', 'fillAlpha', 'extend', 'extendLeft', 'reverse', 'showPrices', 'showLevels', 'pct', 'labelPos', 'levels', 'fontSize'];
+const STYLE_KEYS = ['color', 'width', 'dash', 'fill', 'fillAlpha', 'extend', 'extendLeft', 'reverse', 'showPrices', 'showLevels', 'pct', 'labelPos', 'levels', 'fontSize',
+  'rows', 'va', 'widthPct', 'placement', 'split', 'upColor', 'downColor', 'showPoc', 'showVA', 'extendPoc', 'source', 'band1', 'band1k', 'band2', 'band2k', 'band3', 'band3k', 'showLabel', 'vis'];
+const styleOf = d => { const o = {}; for (const k of STYLE_KEYS) if (d.style[k] !== undefined) o[k] = JSON.parse(JSON.stringify(d.style[k])); return o; };
 function styleDefaults(type) { return store.get(DEF_KEY(type), null); }
-function saveStyleDefault(d) { const o = {}; for (const k of STYLE_KEYS) if (d.style[k] !== undefined) o[k] = JSON.parse(JSON.stringify(d.style[k])); store.set(DEF_KEY(d.type), o); }
+function saveStyleDefault(d) { store.set(DEF_KEY(d.type), styleOf(d)); }
+// named templates per tool (TradingView «Шаблон»): style + levels + visibility, never coordinates or text
+const TPL_KEY = type => 'ql.draw.tpl.' + type;
+const tplList = type => store.get(TPL_KEY(type), {}) || {};
+function saveTemplate(d, name) { const L = tplList(d.type); L[name] = styleOf(d); store.set(TPL_KEY(d.type), L); }
+function deleteTemplate(type, name) { const L = tplList(type); delete L[name]; store.set(TPL_KEY(type), L); }
+const factoryStyle = type => ({ color: DEFAULT_COLOR[type] || '#2962FF', width: type === 'brush' || type === 'avwap' ? 2 : 1, dash: 'solid', fill: true, fontSize: 14, extend: false });
+function applyStyle(d, st) { for (const k of STYLE_KEYS) { if (st[k] !== undefined) d.style[k] = JSON.parse(JSON.stringify(st[k])); else delete d.style[k]; } }
+// visibility on timeframes (TradingView «Видимость»): style.vis = { m|h|d|w|M: { on, from, to } }; no vis = everywhere
+const VIS_UNITS = [['m', 'Минуты', 59], ['h', 'Часы', 24], ['d', 'Дни', 366], ['w', 'Недели', 52], ['M', 'Месяцы', 12]];
+function tfUnit(tf) { const m = String(tf || '').match(/^(\d+)\s*([mhdwM])$/); return m ? { u: m[2], n: +m[1] } : null; }
+function visibleOnTf(d) {
+  const v = d.style && d.style.vis; if (!v) return true;
+  const t = tfUnit(QL.getInterval && QL.getInterval()); if (!t) return true;
+  const r = v[t.u]; if (!r) return true;
+  const mx = (VIS_UNITS.find(x => x[0] === t.u) || [0, 0, 9999])[2];
+  return r.on !== false && t.n >= (r.from || 1) && t.n <= (r.to || mx);
+}
 function resetStyleDefault(type) { try { localStorage.removeItem(DEF_KEY(type)); } catch { /* storage unavailable */ } }
 function cloneDrawing(d) {
   snapshot();
@@ -947,7 +966,7 @@ const isoUTC = t => { try { return new Date(t * 1000).toISOString().slice(0, 16)
 function chk(k, label, def = false) { const v = DS.d.style[k]; return `<label class="dset-chk"><input type="checkbox" data-k="${k}" data-t="bool" data-def="${def ? 1 : 0}" ${(v ?? def) ? 'checked' : ''}> ${label}</label>`; }
 function renderSettings() {
   const { d, tab } = DS, s = d.style, t = TOOL[d.type];
-  const tabs = [['style', 'Стиль'], ...(LEVELED.has(d.type) ? [['levels', 'Уровни']] : []), ...(TEXTUAL.has(d.type) ? [['text', 'Текст']] : []), ['coords', 'Координаты']];
+  const tabs = [['style', 'Стиль'], ...(LEVELED.has(d.type) ? [['levels', 'Уровни']] : []), ...(TEXTUAL.has(d.type) ? [['text', 'Текст']] : []), ['coords', 'Координаты'], ['vis', 'Видимость']];
   let body = '';
   if (tab === 'style') {
     body += `<div class="dset-row"><span>Линия</span><input type="color" data-k="color" data-t="color" value="${(s.color || '#2962ff').slice(0, 7)}">
@@ -996,11 +1015,16 @@ function renderSettings() {
   } else if (tab === 'coords') {
     body += d.pts.map((q, i) => `<div class="dset-row"><span>Точка ${i + 1}</span><input type="number" step="any" data-pi="${i}" data-pf="p" value="${+q.p}" title="Цена"><input type="datetime-local" data-pi="${i}" data-pf="t" value="${isoUTC(q.t)}" title="Время (UTC)"></div>`).join('')
       + `<div class="muted dset-note">Время в UTC. Цена и время меняются сразу на графике.</div>`;
+  } else if (tab === 'vis') {
+    const v = s.vis || {};
+    body += VIS_UNITS.map(([u, name, mx]) => { const r = v[u] || {}; return `<div class="dset-row dset-vis"><label class="dset-chk"><input type="checkbox" data-vu="${u}" data-vf="on" ${r.on !== false ? 'checked' : ''}> ${name}</label>
+      <input type="number" min="1" max="${mx}" step="1" data-vu="${u}" data-vf="from" value="${r.from || 1}"><span class="muted">—</span><input type="number" min="1" max="${mx}" step="1" data-vu="${u}" data-vf="to" value="${r.to || mx}"></div>`; }).join('')
+      + `<div class="muted dset-note">Рисунок виден только на отмеченных таймфреймах и в указанных пределах. Сейчас на графике: <b data-noi18n>${escH((QL.getInterval && QL.getInterval()) || '')}</b>.</div>`;
   }
   dlg.innerHTML = `<div class="dset" role="dialog"><div class="dset-h"><b>${escH(t ? t.name : d.type)}</b><button class="dset-x" data-close="1" title="Закрыть (Esc)">✕</button></div>
     <div class="dset-tabs">${tabs.map(([id, n]) => `<button data-tab="${id}" class="${id === tab ? 'on' : ''}">${n}</button>`).join('')}</div>
     <div class="dset-b">${body}</div>
-    <div class="dset-f"><div class="dset-tpl"><button class="dset-btn" data-tpl="save" title="Новые рисунки этого типа будут с этим стилем">★ Сделать по умолчанию</button>${styleDefaults(d.type) ? '<button class="dset-btn" data-tpl="reset" title="Вернуть заводской стиль для новых рисунков">Сбросить шаблон</button>' : ''}</div>
+    <div class="dset-f"><div class="dset-tpl"><button class="dset-btn" data-tplmenu="1" title="Сохранить стиль как шаблон или применить сохранённый">Шаблон ▾</button><button class="dset-btn" data-tpl="save" title="Новые рисунки этого типа будут с этим стилем">★ Сделать по умолчанию</button></div>
       <span class="dset-sp"></span><button class="dset-btn" data-cancel="1">Отмена</button><button class="dset-btn pri" data-ok="1">ОК</button></div></div>`;
   bindSettings();
 }
@@ -1041,17 +1065,55 @@ function bindSettings() {
       live();
     });
   });
-  q('[data-tpl]').forEach(b => { b.onclick = () => {
-    if (b.dataset.tpl === 'save') { saveStyleDefault(d); toast(`Стиль сохранён: новые «${TOOL[d.type].name}» будут такими`); }
-    else { resetStyleDefault(d.type); toast('Шаблон сброшен: новые рисунки — со стандартным стилем'); }
-    renderSettings();
-  }; });
+  q('[data-tpl]').forEach(b => { b.onclick = () => { saveStyleDefault(d); toast(`Стиль сохранён: новые «${TOOL[d.type].name}» будут такими`); renderSettings(); }; });
+  q('[data-vu]').forEach(el => {
+    el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => {
+      const u = el.dataset.vu, mx = VIS_UNITS.find(x => x[0] === u)[2];
+      const row = [...q(`[data-vu="${u}"]`)], get = f => row.find(x => x.dataset.vf === f);
+      let from = Math.round(+get('from').value) || 1, to = Math.round(+get('to').value) || mx;
+      from = Math.max(1, Math.min(mx, from)); to = Math.max(from, Math.min(mx, to));
+      const vis = s.vis || {}; vis[u] = { on: get('on').checked, from, to };
+      // all units on with full ranges = visible everywhere → no vis field at all
+      if (VIS_UNITS.every(([k, , m]) => !vis[k] || (vis[k].on !== false && (vis[k].from || 1) === 1 && (vis[k].to || m) === m))) delete s.vis; else s.vis = vis;
+      live();
+    });
+  });
+  const mb = dlg.querySelector('[data-tplmenu]'); if (mb) mb.onclick = e => { e.stopPropagation(); toggleTplMenu(mb); };
 }
-dlg.addEventListener('mousedown', e => { if (e.target === dlg) closeSettings(true); });
+// ───────── «Шаблон» menu: save as…, apply default, saved templates ─────────
+function closeTplMenu() { const m = dlg.querySelector('.dset-menu'); if (m) m.remove(); }
+function toggleTplMenu(btn) {
+  if (dlg.querySelector('.dset-menu')) { closeTplMenu(); return; }
+  const { d } = DS, L = tplList(d.type), names = Object.keys(L).sort((a, b) => a.localeCompare(b));
+  const m = document.createElement('div'); m.className = 'dset-menu';
+  m.innerHTML = `<div class="dset-mi dset-save"><input type="text" maxlength="40" placeholder="Название шаблона" data-noi18n><button class="dset-btn pri" data-tsave="1">Сохранить</button></div>
+    <button class="dset-mi" data-tdef="1">Применить по умолчанию</button>
+    ${styleDefaults(d.type) ? '<button class="dset-mi" data-treset="1">Сбросить «по умолчанию» к заводскому</button>' : ''}
+    <div class="dset-msep"></div>
+    ${names.length ? names.map(n => `<div class="dset-ti"><button class="dset-mi" data-tapply="${escH(n)}" data-noi18n>${escH(n)}</button><button class="dset-x" data-tdel="${escH(n)}" title="Удалить шаблон">✕</button></div>`).join('') : '<div class="dset-mi muted">Сохранённых шаблонов пока нет</div>'}`;
+  dlg.querySelector('.dset').appendChild(m);
+  const r = btn.getBoundingClientRect(), box = dlg.querySelector('.dset').getBoundingClientRect();
+  m.style.left = (r.left - box.left) + 'px'; m.style.bottom = (box.bottom - r.top + 6) + 'px';
+  const inp = m.querySelector('input');
+  const doSave = () => {
+    const name = inp.value.trim(); if (!name) { inp.focus(); return; }
+    const had = name in tplList(d.type); saveTemplate(d, name); closeTplMenu();
+    toast(had ? `Шаблон «${name}» перезаписан` : `Шаблон «${name}» сохранён`);
+  };
+  m.querySelector('[data-tsave]').onclick = doSave;
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); doSave(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeTplMenu(); } });
+  m.querySelector('[data-tdef]').onclick = () => { applyStyle(d, { ...factoryStyle(d.type), ...(styleDefaults(d.type) || {}) }); closeTplMenu(); requestDraw(); renderSettings(); };
+  const rs = m.querySelector('[data-treset]'); if (rs) rs.onclick = () => { resetStyleDefault(d.type); closeTplMenu(); toast('Стиль «по умолчанию» сброшен к заводскому'); };
+  m.querySelectorAll('[data-tapply]').forEach(b => { b.onclick = () => { const st = tplList(d.type)[b.dataset.tapply]; if (st) applyStyle(d, st); closeTplMenu(); requestDraw(); renderSettings(); }; });
+  m.querySelectorAll('[data-tdel]').forEach(b => { b.onclick = e => { e.stopPropagation(); deleteTemplate(d.type, b.dataset.tdel); toast(`Шаблон «${b.dataset.tdel}» удалён`); closeTplMenu(); toggleTplMenu(btn); }; });
+  m.addEventListener('mousedown', e => e.stopPropagation());
+  setTimeout(() => inp.focus(), 0);
+}
+dlg.addEventListener('mousedown', e => { if (!e.target.closest('.dset-menu') && !e.target.closest('[data-tplmenu]')) closeTplMenu(); if (e.target === dlg) closeSettings(true); });
 document.addEventListener('keydown', e => {
   if (!DS) return;
-  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSettings(false); }
-  else if (e.key === 'Enter' && e.target.tagName !== 'TEXTAREA') { e.preventDefault(); e.stopPropagation(); closeSettings(true); }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (dlg.querySelector('.dset-menu')) closeTplMenu(); else closeSettings(false); }
+  else if (e.key === 'Enter' && e.target.tagName !== 'TEXTAREA' && !e.target.closest('.dset-menu')) { e.preventDefault(); e.stopPropagation(); closeSettings(true); }
 }, true);
 
 // ───────── public API (for Quant / future features) ─────────
