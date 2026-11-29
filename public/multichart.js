@@ -51,8 +51,34 @@ function apply() {
     el.style.gridArea = AREA[k];
   }
   $('layoutBtn').classList.toggle('on', L.n > 1);
+  if (active >= L.n) setActive(0); else mark();
   requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
 }
+// ───────── active chart: the one the drawing toolbar works on (TradingView-style, one toolbar for the layout) ─────────
+let active = 0;
+const cellEl = k => k === 0 ? main : grid.querySelector(`.mc-cell[data-cell="${k}"]`);
+function engine(k) {
+  if (k === 0) return (window.QLDraw && window.QLDraw.ui) || null;
+  const el = cellEl(k), f = el && el.querySelector('iframe');
+  try { return (f && f.contentWindow && f.contentWindow.QLDraw && f.contentWindow.QLDraw.ui) || null; } catch { return null; }
+}
+function mark() {
+  const L = LAYOUTS[A.mcCfg().layout] || LAYOUTS['1'];
+  [main, ...grid.querySelectorAll('.mc-cell')].forEach(el => el.classList.remove('mc-active'));
+  if (L.n > 1) { const el = cellEl(active); if (el) el.classList.add('mc-active'); }
+}
+function setActive(k) {
+  const L = LAYOUTS[A.mcCfg().layout] || LAYOUTS['1'];
+  k = Math.max(0, Math.min(L.n - 1, +k || 0));
+  if (k === active) return;
+  // a tool picked on the toolbar follows the user to the chart they click
+  const from = engine(active), to = engine(k);
+  let tool = null; try { tool = from && from.state().tool; } catch { /* cell gone */ }
+  if (tool && to) { try { from.setTool(null); } catch { /* cell gone */ } try { to.setTool(tool); } catch { /* not ready */ } }
+  active = k; mark();
+  if (window.QLDrawBar) window.QLDrawBar.refresh();
+}
+function engines() { const L = LAYOUTS[A.mcCfg().layout] || LAYOUTS['1'], o = []; for (let k = 1; k < L.n; k++) { const e = engine(k); if (e) o.push(e); } return o; }
 
 function render() {
   const cfg = A.mcCfg();
@@ -75,5 +101,5 @@ $('layoutBtn').onclick = e => {
 };
 document.addEventListener('click', e => { if (e.target.isConnected && !e.target.closest('#layoutPop') && !e.target.closest('#layoutBtn')) $('layoutPop').classList.add('hidden'); });
 apply();
-window.QLMulti = { apply, layouts: Object.keys(LAYOUTS) };
+window.QLMulti = { apply, layouts: Object.keys(LAYOUTS), setActive, activeDraw: () => active ? engine(active) : null, engines, get active() { return active; } };
 })();

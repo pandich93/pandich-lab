@@ -2,6 +2,14 @@
 
 Раздел `## <версия>` попадает на страницу релиза GitHub (workflow Desktop build). Пиши человеческим языком: что изменилось для пользователя, без названий файлов и коммитов. Сначала по-русски, затем коротко по-английски.
 
+## 0.2.27
+
+- Несколько графиков на экране: левая панель инструментов рисования теперь работает для **активного** графика — того, по которому вы кликнули последним (у него тонкая синяя рамка), как в TradingView. Выбрали инструмент и кликнули по второму графику — рисуете на нём.
+- Блокировка, скрытие, отмена и «Удалить все» действуют на активный график; магнит и «Оставаться в режиме рисования» — общие для всех графиков.
+- С одним графиком всё работает как раньше.
+
+English: with several charts on screen, the left drawing toolbar now works on the active chart (the one you clicked last, thin blue border), TradingView-style. Lock, hide, undo and delete-all act on the active chart; magnet and stay-in-drawing-mode apply to all charts. Single-chart layout is unchanged.
+
 ## 0.2.26
 
 **Шаблоны и видимость рисунков — как в TradingView.**

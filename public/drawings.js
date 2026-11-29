@@ -736,18 +736,38 @@ function setTool(id) {
   wrap.classList.toggle('dl-draw', !!id);
   setNavigation(!id);
   if (id) { const t = TOOL[id]; D.lastInGroup[t.group] = id; store.set('ql.draw.lastInGroup', D.lastInGroup); D.selected = null; renderProps(); }
-  renderBar(); requestDraw();
+  renderBar(); requestDraw(); notifyBar();
 }
+// ───────── multi-chart: ONE toolbar (the main window's) drives the ACTIVE chart ─────────
+// Every chart (main page and each embedded cell) exposes this engine; the main toolbar reads/acts on the active one.
+const EMB = !!(window.QLApp && window.QLApp.EMBED);
+function notifyBar() { if (EMB) { try { window.parent.QLDrawBar && window.parent.QLDrawBar.refresh(); } catch { /* parent gone */ } } }
+const UI = {
+  state: () => ({ tool: D.tool, magnet: D.magnet, stay: stayInMode, lockAll: D.lockAll, hideAll: D.hideAll, lastInGroup: { ...D.lastInGroup }, items: D.items.length }),
+  setTool: id => setTool(id && TOOL[id] ? id : null),
+  setMagnet: v => { D.magnet = !!v; store.set('ql.draw.magnet', D.magnet); },
+  setStay: v => { stayInMode = !!v; },
+  toggleLockAll: () => { D.lockAll = !D.lockAll; },
+  toggleHideAll: () => { D.hideAll = !D.hideAll; requestDraw(); },
+  undo: () => undo(),
+  clearAll: () => { if (!D.items.length) return; snapshot(); D.items = []; D.selected = null; save(); renderProps(); requestDraw(); },
+};
+const target = () => { try { const t = !EMB && window.QLMulti && window.QLMulti.activeDraw && window.QLMulti.activeDraw(); if (t) return t; } catch { /* cell not ready */ } return UI; };
+const allEngines = () => { let o = []; try { o = (!EMB && window.QLMulti && window.QLMulti.engines) ? window.QLMulti.engines() : []; } catch { /* none */ } return [UI, ...o]; };
 function btn(html, title, cls, onclick) { const b = document.createElement('button'); b.className = 'dbtn ' + (cls || ''); b.innerHTML = html; b.title = title; b.onclick = onclick; return b; }
 function renderBar() {
+  if (EMB) return; // embedded cells have no toolbar of their own
+  const T = target(); let st; try { st = T.state(); } catch { st = UI.state(); }
+  const again = () => setTimeout(renderBar, 0);
   bar.innerHTML = '';
-  bar.appendChild(btn(ICON.cursor, 'Курсор (Esc)', D.tool ? '' : 'on', () => { setTool(null); hideFly(); }));
+  bar.appendChild(btn(ICON.cursor, 'Курсор (Esc)', st.tool ? '' : 'on', () => { target().setTool(null); hideFly(); again(); }));
   bar.appendChild(Object.assign(document.createElement('div'), { className: 'dsep' }));
   for (const gr of GROUPS) {
-    const cur = TOOL[D.lastInGroup[gr.id]] && TOOL[D.lastInGroup[gr.id]].group === gr.id ? D.lastInGroup[gr.id] : TOOLS.find(t => t.group === gr.id).id;
-    const active = D.tool && TOOL[D.tool].group === gr.id;
+    const LG = st.lastInGroup || D.lastInGroup;
+    const cur = TOOL[LG[gr.id]] && TOOL[LG[gr.id]].group === gr.id ? LG[gr.id] : TOOLS.find(t => t.group === gr.id).id;
+    const active = st.tool && TOOL[st.tool] && TOOL[st.tool].group === gr.id;
     const holder = document.createElement('div'); holder.className = 'dgrp';
-    const main = btn(ICON[active ? D.tool : cur] || ICON[gr.icon], `${TOOL[cur].name}`, active ? 'on' : '', () => { hideFly(); setTool(active ? null : cur); });
+    const main = btn(ICON[active ? st.tool : cur] || ICON[gr.icon], `${TOOL[cur].name}`, active ? 'on' : '', () => { hideFly(); target().setTool(active ? null : cur); again(); });
     holder.appendChild(main);
     if (TOOLS.filter(t => t.group === gr.id).length > 1) {
       const more = btn('<svg viewBox="0 0 6 6" width="6" height="6"><path d="M6 0v6H0z" fill="currentColor"/></svg>', `${gr.name}: все инструменты`, 'dmore', (ev) => { ev.stopPropagation(); toggleFly(gr.id, holder); });
@@ -756,13 +776,15 @@ function renderBar() {
     bar.appendChild(holder);
   }
   bar.appendChild(Object.assign(document.createElement('div'), { className: 'dsep' }));
-  bar.appendChild(btn(ICON.magnet, 'Магнит: привязка к OHLC', D.magnet ? 'on' : '', () => { D.magnet = !D.magnet; store.set('ql.draw.magnet', D.magnet); renderBar(); }));
-  bar.appendChild(btn(ICON.clone, 'Оставаться в режиме рисования', stayInMode ? 'on' : '', () => { stayInMode = !stayInMode; renderBar(); }));
-  bar.appendChild(btn(ICON.lock, 'Заблокировать все рисунки', D.lockAll ? 'on' : '', () => { D.lockAll = !D.lockAll; renderBar(); }));
-  bar.appendChild(btn(ICON.eye, 'Скрыть все рисунки', D.hideAll ? 'on' : '', () => { D.hideAll = !D.hideAll; renderBar(); requestDraw(); }));
-  bar.appendChild(btn(ICON.undo, 'Отменить (Ctrl+Z)', '', undo));
-  bar.appendChild(btn(ICON.trash, 'Удалить все рисунки (отмена — Ctrl+Z)', '', () => { if (!D.items.length) return; snapshot(); D.items = []; D.selected = null; save(); renderProps(); requestDraw(); }));
+  // magnet and "stay in drawing mode" are one setting for all charts; lock / hide / undo / delete act on the active chart
+  bar.appendChild(btn(ICON.magnet, 'Магнит: привязка к OHLC', st.magnet ? 'on' : '', () => { const v = !st.magnet; allEngines().forEach(e => { try { e.setMagnet(v); } catch { /* cell gone */ } }); renderBar(); }));
+  bar.appendChild(btn(ICON.clone, 'Оставаться в режиме рисования', st.stay ? 'on' : '', () => { const v = !st.stay; allEngines().forEach(e => { try { e.setStay(v); } catch { /* cell gone */ } }); renderBar(); }));
+  bar.appendChild(btn(ICON.lock, 'Заблокировать все рисунки', st.lockAll ? 'on' : '', () => { target().toggleLockAll(); renderBar(); }));
+  bar.appendChild(btn(ICON.eye, 'Скрыть все рисунки', st.hideAll ? 'on' : '', () => { target().toggleHideAll(); renderBar(); }));
+  bar.appendChild(btn(ICON.undo, 'Отменить (Ctrl+Z)', '', () => { target().undo(); renderBar(); }));
+  bar.appendChild(btn(ICON.trash, 'Удалить все рисунки (отмена — Ctrl+Z)', '', () => { target().clearAll(); renderBar(); }));
 }
+if (!EMB) window.QLDrawBar = { refresh: () => { hideFly(); renderBar(); } };
 let flyGroup = null;
 function hideFly() { fly.classList.add('hidden'); flyGroup = null; }
 function toggleFly(groupId, anchorEl) {
@@ -779,11 +801,12 @@ function toggleFly(groupId, anchorEl) {
     for (const g of groups) {
       const items = TOOLS.filter(t => t.group === g.id && (!q || t.name.toLowerCase().includes(q)));
       if (!items.length) continue; count += items.length;
-      html += `<div class="dfly-h">${g.name.toUpperCase()}<span>${items.length}</span></div>` + items.map(t => `<button class="dfly-i ${D.tool === t.id ? 'on' : ''}" data-id="${t.id}">${ICON[t.id] || ''}<span>${t.name}</span></button>`).join('');
+      const curTool = (() => { try { return target().state().tool; } catch { return D.tool; } })();
+      html += `<div class="dfly-h">${g.name.toUpperCase()}<span>${items.length}</span></div>` + items.map(t => `<button class="dfly-i ${curTool === t.id ? 'on' : ''}" data-id="${t.id}">${ICON[t.id] || ''}<span>${t.name}</span></button>`).join('');
     }
     list.innerHTML = html || '<div class="muted" style="padding:10px">Ничего не найдено</div>';
     fly.querySelector('.dfly-foot').textContent = `${count} инструментов`;
-    list.querySelectorAll('.dfly-i').forEach(b => b.onclick = () => { setTool(b.dataset.id); hideFly(); });
+    list.querySelectorAll('.dfly-i').forEach(b => b.onclick = () => { target().setTool(b.dataset.id); hideFly(); setTimeout(renderBar, 0); });
   };
   input.oninput = fill; fill(); fly.classList.remove('hidden'); input.focus();
 }
@@ -1133,6 +1156,7 @@ window.QLDraw = {
   redraw: requestDraw,
   openSettings: id => openSettings(D.items.find(x => x.id === id)),
   resetView,
+  ui: UI,
 };
 
 renderBar();

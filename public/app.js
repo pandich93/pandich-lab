@@ -858,6 +858,11 @@ const bus = ('BroadcastChannel' in window) ? new BroadcastChannel('ql.sync') : n
 function syncPost(m) { if (bus && mcCfg().layout !== '1') bus.postMessage({ ...m, mc: MC_ID, cell: CELL, symbolOf: S.symbol }); }
 let remoteUntil = 0; // ignore our own range/crosshair echoes while applying a remote update
 S.hot = false; // pointer is over this chart → this cell is the one the user drives
+// clicking a chart makes it the active one for the drawing toolbar (capture phase: before the drawing tools see the click)
+window.addEventListener('pointerdown', e => {
+  if (!e.target || !e.target.closest || !e.target.closest('#chartWrap')) return;
+  try { const M = EMBED ? window.parent.QLMulti : window.QLMulti; if (M && M.setActive) M.setActive(CELL); } catch { /* standalone */ }
+}, true);
 $('chartWrap').addEventListener('pointerenter', () => { S.hot = true; });
 $('chartWrap').addEventListener('pointerleave', () => { S.hot = false; if (mcCfg().sync.cross) syncPost({ t: 'cross', time: null }); });
 function barAtOrBefore(t) {

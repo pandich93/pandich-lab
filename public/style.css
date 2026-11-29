@@ -941,3 +941,5 @@ button.dset-mi:hover{background:#2a2d34}
 .dset-ti .dset-mi{flex:1}
 .dset-vis .dset-chk{min-width:110px}
 .dset-vis input[type=number]{width:72px}
+/* multi-chart: the chart the drawing toolbar works on */
+#mcGrid:not([data-layout="1"]) .mc-active{outline:1px solid #2962ff;outline-offset:-1px;z-index:1}
