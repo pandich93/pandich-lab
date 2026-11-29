@@ -846,3 +846,16 @@ tr.running .rs-st{color:#f0b429}
 .rp-lint{font-size:12.5px;line-height:1.5;margin:4px 0;padding:6px 9px;border-radius:6px;border:1px solid var(--line)}
 .rp-lint.bad{border-color:rgba(239,83,80,.45)}.rp-lint.warn{border-color:rgba(240,180,41,.45)}
 .rp-lint b{margin-right:6px;font-variant-numeric:tabular-nums}
+
+/* ───── paper forward test (forward.js) ───── */
+.vd-dlg.fw-list{width:640px;height:auto;max-height:min(640px,calc(100vh - 40px))}
+.vd-dlg.fw-rep{width:860px}
+.fw-row{cursor:pointer}.fw-row:hover td{background:var(--panel2)}
+.fw-tbl td.v,.fw-jr td.v{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.fw-jr tr.bad td{color:#ff8a87}
+.fw-fl{color:var(--muted);font-size:12px}
+.fw-inp{font-size:12.5px;line-height:1.5;padding:6px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+.fw-rules{margin:4px 0 8px;padding-left:18px;font-size:12.5px;line-height:1.55;color:var(--muted)}
+.fw-chk td.v{white-space:nowrap;font-variant-numeric:tabular-nums}
+.fw-tgl{margin-right:6px}
+.v.pos{color:var(--green)}.v.neg{color:var(--red)}

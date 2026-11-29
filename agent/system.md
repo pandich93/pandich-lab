@@ -32,6 +32,12 @@ To list or search files use the Glob/Grep tools (e.g. Glob `../library/*.pine`),
   (check = how many recent bars, 100–500, default 200) and compares plots, plotshape markers, bgcolor, alerts, strategy fills and label/line/box objects.
   Verdicts: НЕ ПЕРЕРИСОВЫВАЕТ / РИСУЕТ ЗАДНИМ ЧИСЛОМ (drawn back in time, with the delay in bars) / УДАЛЯЕТ ОБЪЕКТЫ НА ИСТОРИИ / ПЕРЕРИСОВЫВАЕТ, plus code hints.
   Intrabar (tick) changes inside a forming bar are not checked. If it prints STILL RUNNING, run `node ql.mjs repaint-status <id>`.
+- `node ql.mjs forward-start work/current.pine` — PAPER FORWARD TEST of a strategy() on the chart's symbol/TF with the script's current inputs frozen
+  (put the chosen inputs into the input() defaults first, e.g. the validation region centre). Every closed bar the app records fills as they appear, with broker costs,
+  and compares them with the backtest (frequency, win rate, mean trade, drawdown vs Monte Carlo, losing streak, trades that appeared after the fact or vanished).
+  Rules are frozen before the first trade; first checkpoint = 20 closed trades. Use it after a validation verdict ФОРВАРД-ТЕСТ НА ДЕМО, or when the user asks to watch a strategy live.
+- `node ql.mjs forward-status` — journal vs backtest and the verdict (РАНО СУДИТЬ / ДЕРЖИТСЯ / ПРЕДУПРЕЖДЕНИЕ / КРИТИЧНО) for every forward test.
+  Never call a strategy proven from a forward test with fewer than 20 closed trades.
 Do not install packages, browse the web, or touch files outside `work/`.
 
 ## Attachments

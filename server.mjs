@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { PineTS, Indicator, BaseProvider } from 'pinets';
-import { buildReport } from './validate.mjs';
+import { buildReport, tradeCost, pnlScale } from './validate.mjs';
+import { baseline as fwBaseline, compare as fwCompare, summarizeForward, RULES as FW_RULES } from './forward.mjs';
 import { makeRepaintTracker, lintRepaint, summarizeRepaint } from './repaint.mjs';
 import { createRequire } from 'node:module';
 const PCore = createRequire(import.meta.url)('./public/profile-core.js'); // Market Profile (shared with the chart)
@@ -808,6 +809,107 @@ async function runRepaint(job, spec) {
   job.state = 'done'; job.onProgress && job.onProgress(job);
 }
 const rjobView = j => ({ id: j.id, state: j.state, done: j.done, total: j.total, error: j.error, report: j.state === 'done' ? j.report : null });
+
+// ───────── PAPER FORWARD TEST: frozen strategy on every new closed bar → journal of fills as they appeared → vs backtest ─────────
+const FW_DIR = path.join(DATA_DIR, 'forward'); fs.mkdirSync(FW_DIR, { recursive: true });
+const FW = { tests: new Map(), busy: false };
+for (const f of (() => { try { return fs.readdirSync(FW_DIR).filter(x => /^f[a-z0-9]+\.json$/.test(x)); } catch { return []; } })()) {
+  try { const t = JSON.parse(fs.readFileSync(path.join(FW_DIR, f), 'utf8')); FW.tests.set(t.id, t); } catch { /* broken file */ }
+}
+const fwSave = t => { t.updated = Date.now(); try { writeJSON(path.join(FW_DIR, `${t.id}.json`), t); } catch (e) { console.log(`forward: cannot save: ${e.message}`); } };
+const trKey = t => `${t.entry_time}|${t.entry_id || ''}|${t.size > 0 ? 'L' : 'S'}`;
+// broker spread per bar (MT5 often stores 0 on old bars → never below the median), else a fixed estimate — same rule as the validation
+function fwCosts(bars, src, given) {
+  const sp = new Map(); for (const b of bars) if (b.spread > 0) sp.set(Math.floor(b.openTime / 1000), b.spread);
+  const med = medianOf([...sp.values()]), last = bars[bars.length - 1]?.close || 0;
+  const c = { slip: 0, commPct: 0, ...(given || {}) };
+  if (src === 'binance') return { spread: 0, slip: c.slip || 0, commPct: given && given.commPct !== undefined ? c.commPct : 0.1, source: 'комиссия Binance' };
+  if (Number.isFinite(med)) return { spread: med, slip: given && given.slip !== undefined ? c.slip : +(med * 0.25).toPrecision(2), commPct: c.commPct || 0, perBar: true, source: 'спред брокера по барам' };
+  return { spread: +(last * 0.0001).toPrecision(2), slip: +(last * 0.00003).toPrecision(2), commPct: 0, source: 'оценка' };
+}
+const withSpreadAt = (costs, bars) => {
+  if (!costs.perBar) return costs;
+  const sp = new Map(); for (const b of bars) if (b.spread > 0) sp.set(Math.floor(b.openTime / 1000), b.spread);
+  return { ...costs, spreadAt: t => Math.max(sp.get(t) || 0, costs.spread) };
+};
+const closedBars = (bars, interval) => { const tf = (INTERVALS[interval] || 60) * 1000; return bars.length && bars[bars.length - 1].openTime + tf > Date.now() ? bars.slice(0, -1) : bars; };
+const toVT = t => ({ et: t.entry_time, xt: t.exit_time, size: t.size, ep: t.entry_price, xp: t.exit_price, profit: t.profit });
+
+async function startForward(spec) {
+  const symbol = String(spec.symbol || '').toUpperCase(), interval = normTf(spec.interval), code = String(spec.code || '');
+  if (!symbol || !interval) throw new Error('Нет символа или таймфрейма');
+  if (!/^\s*strategy\s*\(/m.test(code)) throw new Error('Форвард-тест работает со strategy(): в скрипте нет strategy(…). Попросите Panda сделать из индикатора стратегию со входами и выходами.');
+  const inputs = spec.inputs && typeof spec.inputs === 'object' ? spec.inputs : {};
+  let bars = closedBars(await getBars(symbol, interval, Math.max(1000, Math.min(VAL_MAX_BARS, Number(spec.bars) || 5000)), true, VAL_MAX_BARS), interval);
+  if (bars.length < 300) throw new Error(`Мало истории: ${bars.length} баров`);
+  const res = await runPine({ code, symbol, interval, inputs, barsIn: bars });
+  if (!res.strategy) throw new Error('Скрипт не вернул сделок strategy()');
+  const src = bars.src || sourceFor(symbol), costs = fwCosts(bars, src, spec.costs);
+  const raw = res.strategy.closedtrades.filter(t => t.exit_time).map(toVT), k = pnlScale(raw), cAt = withSpreadAt(costs, bars);
+  const trades = raw.map(t => ({ ...t, net: t.profit - tradeCost(t, cAt, k) }));
+  const from = Math.floor(bars[0].openTime / 1000), last = Math.floor(bars[bars.length - 1].openTime / 1000);
+  const base = fwBaseline(trades, from, last, res.strategy.initial_capital || 10000);
+  if (base.n < 10) throw new Error(`В бэктесте всего ${base.n} сделок — сравнивать форвард не с чем. Нужен скрипт, который торгует чаще, или больше истории.`);
+  const id = 'f' + Date.now().toString(36);
+  const t = { id, name: String(spec.name || res.title || 'Strategy').slice(0, 80), title: res.title, code, inputs, symbol, interval, src, created: Date.now(), state: 'running',
+    histFrom: Math.floor(bars[Math.max(0, bars.length - 1500)].openTime / 1000), startBar: last, lastBar: last, k, costs, rules: { ...FW_RULES }, base,
+    telegram: spec.telegram !== false, journal: [], lastError: null, runs: 0, broker: src === 'mt5' ? (MT5.info?.server || '') : src };
+  // fills that already exist on the start bar's history are NOT forward trades: remember the open position, if any
+  t.preOpen = (res.strategy.opentrades || []).map(trKey);
+  FW.tests.set(id, t); fwSave(t);
+  console.log(`forward: started ${id} "${t.name}" ${symbol} ${interval}, baseline ${base.n} trades`);
+  return t;
+}
+async function forwardStep(t) {
+  const tf = (INTERVALS[t.interval] || 60) * 1000;
+  if (Date.now() < (t.lastBar * 1000) + 2 * tf + 1500) return false; // the next bar hasn't closed yet
+  const need = Math.ceil((Date.now() - t.histFrom * 1000) / tf) + 10;
+  let bars = closedBars(await getBars(t.symbol, t.interval, need, true, VAL_MAX_BARS), t.interval);
+  bars = bars.filter(b => b.openTime >= t.histFrom * 1000);
+  if (!bars.length) throw new Error('нет баров');
+  const newLast = Math.floor(bars[bars.length - 1].openTime / 1000);
+  if (newLast <= t.lastBar) return false;
+  const prev = t.lastBar, gap = (newLast - prev) * 1000 > tf * 1.5 && Math.floor((newLast - prev) * 1000 / tf) > 1; // missed bars (app was closed)
+  const res = await runPine({ code: t.code, symbol: t.symbol, interval: t.interval, inputs: t.inputs, barsIn: bars });
+  if (!res.strategy) throw new Error('скрипт не вернул strategy()');
+  const all = [...res.strategy.closedtrades, ...(res.strategy.opentrades || [])].filter(x => x.entry_time > t.startBar && !(t.preOpen || []).includes(trKey(x)));
+  const byKey = new Map(all.map(x => [trKey(x), x])), cAt = withSpreadAt(t.costs, bars), events = [];
+  for (const x of all) {
+    const key = trKey(x); let j = t.journal.find(e => e.key === key);
+    if (!j) {
+      j = { key, et: x.entry_time, side: x.size > 0 ? 'long' : 'short', size: x.size, ep: x.entry_price, seen: newLast, late: x.entry_time <= prev, gap: gap && x.entry_time < newLast };
+      t.journal.push(j); events.push({ type: 'entry', j });
+    }
+    if (x.exit_time && !j.xt) {
+      Object.assign(j, { xt: x.exit_time, xp: x.exit_price, profit: x.profit, xseen: newLast, lateExit: x.exit_time <= prev });
+      j.cost = tradeCost({ et: j.et, xt: j.xt, size: j.size, ep: j.ep, xp: j.xp }, cAt, t.k); j.net = j.profit - j.cost;
+      if (j.lateExit) j.late = true;
+      events.push({ type: 'exit', j });
+    }
+  }
+  for (const j of t.journal) if (!j.vanished && !byKey.has(j.key)) { j.vanished = newLast; events.push({ type: 'vanished', j }); }
+  t.lastBar = newLast; t.runs++; t.lastError = null; fwSave(t);
+  if (events.length && t.telegram && tg().token && tg().chatId) {
+    const d = MT5.symbols.get(t.symbol)?.digits ?? 2, px = v => Number(v).toFixed(d);
+    const lines = events.map(e => e.type === 'entry' ? `вход ${e.j.side === 'long' ? 'LONG' : 'SHORT'} по ${px(e.j.ep)}${e.j.late ? ' (задним числом!)' : ''}`
+      : e.type === 'exit' ? `выход по ${px(e.j.xp)}: ${e.j.net >= 0 ? '+' : ''}${e.j.net.toFixed(2)} после издержек` : `сделка от ${new Date(e.j.et * 1000).toISOString().slice(0, 16)} исчезла с истории — стратегия перерисовывает`);
+    try { await tgSend(`📝 <b>Форвард «${htmlEsc(t.name)}»</b> ${htmlEsc(t.symbol)} ${htmlEsc(t.interval)}\n${lines.map(htmlEsc).join('\n')}\n<i>Бумажная сделка, Pandich Lab</i>`); } catch (e) { console.log(`forward: telegram: ${e.message}`); }
+  }
+  return events.length > 0;
+}
+async function forwardTick() {
+  if (FW.busy) return; FW.busy = true;
+  try { for (const t of FW.tests.values()) if (t.state === 'running') { try { await forwardStep(t); } catch (e) { t.lastError = String(e.message || e).slice(0, 200); fwSave(t); } } }
+  finally { FW.busy = false; }
+}
+setInterval(forwardTick, 20000);
+function fwView(t, full = false) {
+  const cmp = fwCompare(t.base, t.journal, t.startBar, t.lastBar, t.rules);
+  const v = { id: t.id, name: t.name, title: t.title, symbol: t.symbol, interval: t.interval, src: t.src, broker: t.broker, state: t.state, created: t.created, startBar: t.startBar, lastBar: t.lastBar,
+    lastError: t.lastError, telegram: t.telegram, verdict: cmp.verdict, n: cmp.n, open: cmp.open, net: cmp.net, capital: t.base.capital };
+  if (full) Object.assign(v, { inputs: t.inputs, costs: t.costs, rules: t.rules, base: t.base, cmp, journal: t.journal });
+  return v;
+}
 
 // ───────── research sessions: several entry ideas, each formulated BEFORE testing, one shared trial count ─────────
 const RESEARCH_DIR = path.join(DATA_DIR, 'research'); fs.mkdirSync(RESEARCH_DIR, { recursive: true });
@@ -1944,6 +2046,7 @@ const STATIC = {
   '/onboard.js': ['public/onboard.js', 'text/javascript; charset=utf-8'],
   '/validate.js': ['public/validate.js', 'text/javascript; charset=utf-8'],
   '/repaint.js': ['public/repaint.js', 'text/javascript; charset=utf-8'],
+  '/forward.js': ['public/forward.js', 'text/javascript; charset=utf-8'],
   '/watchlist.js': ['public/watchlist.js', 'text/javascript; charset=utf-8'],
   '/profile-core.js': ['public/profile-core.js', 'text/javascript; charset=utf-8'],
   '/profile.js': ['public/profile.js', 'text/javascript; charset=utf-8'],
@@ -2136,6 +2239,27 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/repaint/cancel') {
       const j = RJOBS.get(String((await readBody(req)).id || '')); if (j && j.state === 'running') j.cancel = true;
       return sendJSON(res, 200, { ok: true });
+    }
+    if (url.pathname === '/api/forward' && req.method === 'GET') return sendJSON(res, 200, { ok: true, tests: [...FW.tests.values()].sort((a, b) => b.created - a.created).map(t => fwView(t)) });
+    if (url.pathname === '/api/forward/start' && req.method === 'POST') {
+      if (!localOrigin(req)) return sendJSON(res, 403, { error: 'forbidden origin' });
+      try { const t = await startForward(await readBody(req)); return sendJSON(res, 200, { ok: true, test: fwView(t, true) }); }
+      catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
+    }
+    { const m = url.pathname.match(/^\/api\/forward\/(f[a-z0-9]+)(?:\/(stop|resume|delete|telegram))?$/);
+      if (m) {
+        const t = FW.tests.get(m[1]); if (!t) return sendJSON(res, 200, { ok: false, error: 'нет такого форвард-теста' });
+        if (!m[2] && req.method === 'GET') return sendJSON(res, 200, { ok: true, test: fwView(t, true) });
+        if (req.method === 'POST') {
+          if (!localOrigin(req)) return sendJSON(res, 403, { error: 'forbidden origin' });
+          const b = await readBody(req);
+          if (m[2] === 'delete') { FW.tests.delete(t.id); try { fs.unlinkSync(path.join(FW_DIR, `${t.id}.json`)); } catch { /* gone */ } return sendJSON(res, 200, { ok: true }); }
+          if (m[2] === 'stop') t.state = 'stopped';
+          if (m[2] === 'resume') t.state = 'running';
+          if (m[2] === 'telegram') t.telegram = !!b.on;
+          fwSave(t); return sendJSON(res, 200, { ok: true, test: fwView(t, true) });
+        }
+      }
     }
     if (req.method === 'POST' && url.pathname === '/api/run') {
       const b = await readBody(req);
@@ -2343,6 +2467,22 @@ const server = http.createServer(async (req, res) => {
         if (st.emit) st.emit({ type: 'repaint', job: job.id, report: job.report });
         return sendJSON(res, 200, { ok: true, summary: summarizeRepaint(job.report) });
       } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
+    }
+    // Panda: `node ql.mjs forward-start [file.pine]` / `node ql.mjs forward-status`
+    if (req.method === 'POST' && url.pathname === '/api/agent/forward-start') {
+      const b = await readBody(req); const st = liveFor(b.sid);
+      if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
+      try {
+        const code = String(b.code || (st.lastGood && st.lastGood.code) || '');
+        const t = await startForward({ code, symbol: st.chart.symbol, interval: st.chart.interval, inputs: b.inputs || {}, name: b.name });
+        if (st.emit) st.emit({ type: 'forward', test: fwView(t) });
+        return sendJSON(res, 200, { ok: true, summary: `Forward test ${t.id} started for "${t.name}" ${t.symbol} ${t.interval} with frozen inputs ${JSON.stringify(t.inputs)}. Baseline from backtest: ${t.base.n} trades, win ${(t.base.win * 100).toFixed(0)}%, avg net ${t.base.avg.toFixed(2)}, DD95 ${t.base.dd95.toFixed(2)}. Paper trades are recorded on every closed bar while Pandich Lab is running; first checkpoint at ${t.rules.minTrades} closed trades.` });
+      } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/agent/forward-status') {
+      const list = [...FW.tests.values()];
+      if (!list.length) return sendJSON(res, 200, { ok: true, summary: 'No forward tests yet.' });
+      return sendJSON(res, 200, { ok: true, summary: list.map(t => summarizeForward(t, fwCompare(t.base, t.journal, t.startBar, t.lastBar, t.rules))).join('\n\n') });
     }
     if (req.method === 'POST' && url.pathname === '/api/agent/research-plan') {
       const b = await readBody(req); const st = liveFor(b.sid);

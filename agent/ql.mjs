@@ -13,6 +13,8 @@
 //   node ql.mjs research-summary              table idea → verdict for the current research
 //   node ql.mjs repaint [file.pine] [check]   repaint / look-ahead check of a script on the current chart (check = recent bars, default 200)
 //   node ql.mjs repaint-status <job id>       wait for a repaint check that is still running
+//   node ql.mjs forward-start [file.pine]     paper forward test of a strategy with frozen inputs (runs on every closed bar)
+//   node ql.mjs forward-status                all forward tests: journal vs backtest, verdict
 // Env (set by server when it spawns claude): QL_PORT, QL_SID
 import fs from 'node:fs';
 import path from 'node:path';
@@ -61,10 +63,15 @@ try {
     out(await post('/api/agent/repaint', { code: file ? fs.readFileSync(path.resolve(file), 'utf8') : undefined, check: n ? Number(n) : undefined }));
   } else if (cmd === 'repaint-status' && rest[0]) {
     out(await post('/api/agent/repaint-status', { id: rest[0] }));
+  } else if (cmd === 'forward-start') {
+    const file = rest.find(x => /\.pine$/i.test(x));
+    out(await post('/api/agent/forward-start', { code: file ? fs.readFileSync(path.resolve(file), 'utf8') : undefined }));
+  } else if (cmd === 'forward-status') {
+    out(await post('/api/agent/forward-status', {}));
   } else if (cmd === 'draw-clear') {
     out(await post('/api/agent/draw-clear', {}));
   } else {
-    console.log('Usage: node ql.mjs run <file.pine> | chart <SYMBOL> [tf] | context | bars <tf> [n] [SYMBOL] | draw \'<json>\' | draw --file f.json | draw-clear | validate --file spec.json | validate-status <id> | research-plan --file plan.json | research-skip <id> <reason> | research-summary | repaint [file.pine] [check] | repaint-status <id>');
+    console.log('Usage: node ql.mjs run <file.pine> | chart <SYMBOL> [tf] | context | bars <tf> [n] [SYMBOL] | draw \'<json>\' | draw --file f.json | draw-clear | validate --file spec.json | validate-status <id> | research-plan --file plan.json | research-skip <id> <reason> | research-summary | repaint [file.pine] [check] | repaint-status <id> | forward-start [file.pine] | forward-status');
     process.exit(2);
   }
 } catch (e) {

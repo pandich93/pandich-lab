@@ -186,8 +186,9 @@
         ${rep.years && rep.years.length ? `<div class="ind-grp">По годам (центр региона)</div><table class="vd-tbl"><tr><th>Год</th><th>Сделок</th><th>Net</th></tr>${rep.years.map(y => `<tr><td>${y.year}</td><td>${y.n}</td><td class="${y.net > 0 ? 'pos' : 'neg'}">${f(y.net)}</td></tr>`).join('')}</table>` : ''}
         <div class="vd-hint">Бэктест PineTS на загруженных барах (OHLC, без тиков): заполнение по цене бара, SL и TP внутри одного бара — как решит движок. Это проверка идеи, не инвестиционная рекомендация.</div>
       </div>
-      <div class="ind-f"><button class="ind-btn" data-a="md">Скопировать отчёт</button><span class="sp"></span>${R && s ? '<button class="ind-btn" data-a="apply">Применить центр региона</button>' : ''}<button class="ind-btn pri" data-a="close">Закрыть</button></div>`;
+      <div class="ind-f"><button class="ind-btn" data-a="md">Скопировать отчёт</button><span class="sp"></span>${R && s ? '<button class="ind-btn" data-a="apply">Применить центр региона</button>' : ''}${s && window.QLForward ? `<button class="ind-btn${V.code === 'forward' ? ' pri' : ''}" data-a="fwd">Поставить на форвард</button>` : ''}<button class="ind-btn pri" data-a="close">Закрыть</button></div>`;
     dlg.querySelector('.ind-x').onclick = close; dlg.querySelector('[data-a="close"]').onclick = close;
+    const fw = dlg.querySelector('[data-a="fwd"]'); if (fw) fw.onclick = () => { close(); window.QLForward.start(s, R ? R.center : null); };
     const ap = dlg.querySelector('[data-a="apply"]');
     if (ap) ap.onclick = async () => { s.inputs = { ...(s.inputs || {}), ...R.center }; delete s.inputs.__none; A.saveScripts(); await A.runScript(s); A.renderAll(); ap.textContent = '✓ ' + T('Применено'); ap.disabled = true; };
     dlg.querySelector('[data-a="md"]').onclick = async e => { try { await navigator.clipboard.writeText(toMarkdown(rep)); e.target.textContent = '✓ ' + T('Скопировано'); } catch { e.target.textContent = T('Не удалось скопировать'); } };
