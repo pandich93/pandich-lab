@@ -96,7 +96,10 @@ jobs:
           cp PandichLab-$VER-mac-universal.dmg PandichLab-mac.dmg
           ls -la
           # human-written notes for this version (section "## <version>" in desktop/RELEASE_NOTES.md) + the install footer
-          awk -v v="## $VER" '$0==v{f=1;next} /^## /{if(f)exit} f' ../desktop/RELEASE_NOTES.md > ../notes.md
+          # most visitors land on a release page, not the README: every release opens with the fixed intro (desktop/RELEASE_HEADER.md)
+          cat ../desktop/RELEASE_HEADER.md > ../notes.md
+          printf '\n## %s\n' "$VER" >> ../notes.md
+          awk -v v="## $VER" '$0==v{f=1;next} /^## /{if(f)exit} f' ../desktop/RELEASE_NOTES.md >> ../notes.md
           cat >> ../notes.md <<'FOOT'
 
           ---
