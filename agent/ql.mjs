@@ -11,6 +11,8 @@
 //   node ql.mjs research-plan --file plan.json  register research ideas (frozen before testing)
 //   node ql.mjs research-skip <id> <reason>   mark an idea as not testable / skipped
 //   node ql.mjs research-summary              table idea → verdict for the current research
+//   node ql.mjs repaint [file.pine] [check]   repaint / look-ahead check of a script on the current chart (check = recent bars, default 200)
+//   node ql.mjs repaint-status <job id>       wait for a repaint check that is still running
 // Env (set by server when it spawns claude): QL_PORT, QL_SID
 import fs from 'node:fs';
 import path from 'node:path';
@@ -54,10 +56,15 @@ try {
     out(await post('/api/agent/research-summary', {}));
   } else if (cmd === 'validate-status' && rest[0]) {
     out(await post('/api/agent/validate-status', { id: rest[0] }));
+  } else if (cmd === 'repaint') {
+    const file = rest.find(x => /\.pine$/i.test(x)), n = rest.find(x => /^\d+$/.test(x));
+    out(await post('/api/agent/repaint', { code: file ? fs.readFileSync(path.resolve(file), 'utf8') : undefined, check: n ? Number(n) : undefined }));
+  } else if (cmd === 'repaint-status' && rest[0]) {
+    out(await post('/api/agent/repaint-status', { id: rest[0] }));
   } else if (cmd === 'draw-clear') {
     out(await post('/api/agent/draw-clear', {}));
   } else {
-    console.log('Usage: node ql.mjs run <file.pine> | chart <SYMBOL> [tf] | context | bars <tf> [n] [SYMBOL] | draw \'<json>\' | draw --file f.json | draw-clear | validate --file spec.json | validate-status <id> | research-plan --file plan.json | research-skip <id> <reason> | research-summary');
+    console.log('Usage: node ql.mjs run <file.pine> | chart <SYMBOL> [tf] | context | bars <tf> [n] [SYMBOL] | draw \'<json>\' | draw --file f.json | draw-clear | validate --file spec.json | validate-status <id> | research-plan --file plan.json | research-skip <id> <reason> | research-summary | repaint [file.pine] [check] | repaint-status <id>');
     process.exit(2);
   }
 } catch (e) {

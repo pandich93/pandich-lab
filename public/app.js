@@ -526,6 +526,7 @@ function renderLegend() {
       `<button data-a="eye" title="Показать/скрыть">${s.visible ? '◉' : '○'}</button>` +
       `<button data-a="cfg" title="Настройки">⚙</button>` +
       (window.QLValidate && window.QLValidate.isStrategy(s) ? `<button data-a="val" title="Проверка стратегии">✓</button>` : '') +
+      (window.QLRepaint ? `<button data-a="rp" title="Проверка перерисовки">⟲</button>` : '') +
       `<button data-a="code" title="Код">⟨/⟩</button>` +
       `<button data-a="del" title="Удалить">✕</button>`;
     row.querySelector('.nm').onclick = () => selectScript(S.selectedId === s.id ? null : s.id);
@@ -534,6 +535,7 @@ function renderLegend() {
       if (a === 'eye') { s.visible = !s.visible; saveScripts(); if (s.visible && !s.result) await runScript(s); renderAll(); }
       if (a === 'cfg') openInputs(s);
       if (a === 'val') window.QLValidate.openSetup(s);
+      if (a === 'rp') window.QLRepaint.open(s);
       if (a === 'code') { selectScript(s.id); window.QLPanels && window.QLPanels.openEditor(s.id); }
       if (a === 'del') { S.scripts = S.scripts.filter(x => x !== s); if (S.selectedId === s.id) selectScript(null); saveScripts(); renderAll(); }
     });
@@ -1112,6 +1114,7 @@ async function send(text, opts = {}) {
         else if (ev.type === 'chart') await setChart(ev.symbol, ev.interval);
         else if (ev.type === 'research' && window.QLValidate) { const c = window.QLValidate.researchCard(ev.research); if (!c.isConnected) msgs.insertBefore(c, statusEl); }
         else if (ev.type === 'validation' && window.QLValidate) msgs.insertBefore(window.QLValidate.chatCard(ev.report, target.id ? S.scripts.find(x => x.id === target.id) : null), statusEl);
+        else if (ev.type === 'repaint' && window.QLRepaint) msgs.insertBefore(window.QLRepaint.chatCard(ev.report, target.id ? S.scripts.find(x => x.id === target.id) : null), statusEl);
         else if (ev.type === 'draw' && window.QLDraw) { for (const it of ev.items) window.QLDraw.add(it.type, it.pts, it.style); }
         else if (ev.type === 'draw-clear' && window.QLDraw) window.QLDraw.removeAgent();
         else if (ev.type === 'error') {

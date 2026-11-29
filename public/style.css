@@ -832,3 +832,17 @@ tr.running .rs-st{color:#f0b429}
 .ob-tn{font-size:11px;color:var(--muted);margin-bottom:4px}
 .ob-tf{display:flex;gap:6px;align-items:center}
 @media (max-width:760px){.ob-cards,.ob-cards.two{grid-template-columns:1fr}}
+
+/* ───── repaint check (repaint.js) ───── */
+.vd-dlg.rp-rep{width:820px}
+.rp-tbl td.ic{width:18px;text-align:center;font-weight:700}
+.rp-r.ok td.ic{color:var(--green)}.rp-r.warn td.ic{color:#f0b429}.rp-r.bad td.ic{color:var(--red)}
+.rp-r td.v{font-variant-numeric:tabular-nums;white-space:nowrap}
+.rp-ex td{padding-top:0!important;border-top:0!important}
+.rp-kinds{color:var(--muted);font-size:11.5px;margin:0 0 3px}
+.rp-e{font-size:12px;line-height:1.6;color:var(--muted)}
+.rp-go{background:none;border:1px solid var(--line);border-radius:5px;color:var(--text);font:inherit;font-size:11.5px;padding:0 6px;cursor:pointer;font-variant-numeric:tabular-nums}
+.rp-go:hover{border-color:var(--blue)}
+.rp-lint{font-size:12.5px;line-height:1.5;margin:4px 0;padding:6px 9px;border-radius:6px;border:1px solid var(--line)}
+.rp-lint.bad{border-color:rgba(239,83,80,.45)}.rp-lint.warn{border-color:rgba(240,180,41,.45)}
+.rp-lint b{margin-right:6px;font-variant-numeric:tabular-nums}

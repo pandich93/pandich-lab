@@ -2,6 +2,14 @@
 
 Раздел `## <версия>` попадает на страницу релиза GitHub (workflow Desktop build). Пиши человеческим языком: что изменилось для пользователя, без названий файлов и коммитов. Сначала по-русски, затем коротко по-английски.
 
+## 0.2.14
+
+**Проверка перерисовки.** Кнопка ⟲ у любого индикатора в легенде (или правый клик по графику → «Проверить перерисовку»). Скрипт запускается на всей истории и бар за баром на тех же закрытых барах, и Lab показывает, где история расходится с тем, что было видно в момент закрытия бара: значения plot, метки plotshape, фон, алерты, сделки стратегии, label/line/box. Вердикт — «не перерисовывает», «рисует задним числом» (с задержкой в барах), «удаляет объекты на истории» или «перерисовывает», с примерами (клик — переход к бару на графике) и подсказками по коду. Panda проверяет перерисовку сама после того, как пишет индикатор с сигналами, и может исправить причину.
+
+Ещё: в Replay старший таймфрейм (request.security) больше не видит итоговые цены незакрытого старшего бара.
+
+*English:* repaint check — the ⟲ button next to any indicator compares the script on the whole history with bar-by-bar runs on the same closed bars and shows where history differs from what was visible at each bar close (plots, shapes, background, alerts, strategy fills, labels/lines/boxes), with a verdict, examples and code hints. Panda runs it automatically for indicators with signals. Replay no longer leaks the final OHLC of a forming higher-timeframe bar into request.security.
+
 ## 0.2.13
 
 Понятные ошибки данных: если источник котировок временно недоступен, в панели над графиком — короткое «нет связи с источником, повторяю…», а для несуществующего символа — «Символ … не найден на Binance» вместо длинной технической ошибки (полный текст — во всплывающей подсказке).

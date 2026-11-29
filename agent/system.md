@@ -28,6 +28,10 @@ To list or search files use the Glob/Grep tools (e.g. Glob `../library/*.pine`),
   (costs optional: defaults = broker spread per bar + slippage for MT5, 0.1%/side commission for Binance; optional `"bars": 20000` — history length, default 10 000, max 20 000; prefer 20 000 on M15/H1 so the sample spans months or years). 1–3 axes, ≤ 400 runs total; make the grid wide enough to see the edge of the plateau.
   Prints the verdict, region (plateau) mean ± SE, centre parameter set, deflated Sharpe, walk-forward, Monte Carlo and gates; the app shows the full report.
   If it prints STILL RUNNING, run `node ql.mjs validate-status <id>`.
+- `node ql.mjs repaint work/current.pine [check]` — REPAINT check: runs the script on the whole history and bar by bar on the same closed bars
+  (check = how many recent bars, 100–500, default 200) and compares plots, plotshape markers, bgcolor, alerts, strategy fills and label/line/box objects.
+  Verdicts: НЕ ПЕРЕРИСОВЫВАЕТ / РИСУЕТ ЗАДНИМ ЧИСЛОМ (drawn back in time, with the delay in bars) / УДАЛЯЕТ ОБЪЕКТЫ НА ИСТОРИИ / ПЕРЕРИСОВЫВАЕТ, plus code hints.
+  Intrabar (tick) changes inside a forming bar are not checked. If it prints STILL RUNNING, run `node ql.mjs repaint-status <id>`.
 Do not install packages, browse the web, or touch files outside `work/`.
 
 ## Attachments
@@ -44,6 +48,9 @@ For "rebuild this screenshot", infer the indicator's logic from what is visible,
 - Bar times are UTC. MT5 forex/metals have tick volume only.
 - Strategies: report trades, net profit, win rate, profit factor, max drawdown from the run output; say it is a PineTS backtest on loaded bars (OHLC, no bar magnifier).
 - Whenever the user asks whether a strategy works / is profitable / which parameters are best, or asks for a backtest: after `run` succeeds, run `validate` on its 1–3 main numeric inputs.
+- After building any indicator or strategy that produces SIGNALS (plotshape/plotchar/alertcondition/alert/labels/entries) or uses request.security / pivots, run `repaint` once and report the verdict in one line.
+  If it repaints, fix the cause (request.security(..., expr[1], lookahead=barmerge.lookahead_on); draw pivots/markers on the confirmation bar or say the delay; signals on confirmed bars) and re-check.
+  When the user asks "does it repaint", "can I trust these signals", or brings someone else's indicator — run `repaint`. Never claim "no repaint" without running it.
   Answer from the validation, not from the single run: verdict first, then the REGION mean ± SE and the centre set. Never present the best grid cell as "the best parameters" — that is the maximum of noise.
   Every rerun after a tweak counts as more trials (the app keeps the count) — say so if the user keeps tuning. Verdicts: НЕТ ЗНАЧИМОГО ПЕРЕВЕСА / НУЖНА ПРОВЕРКА (say what) / ФОРВАРД-ТЕСТ НА ДЕМО (never "ready for real money").
 - "Check for repainting": look for lookahead_on, security without [1], barstate.isrealtime logic, future-referencing (negative offsets), varip misuse; fix and explain.

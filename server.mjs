@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { PineTS, Indicator, BaseProvider } from 'pinets';
 import { buildReport } from './validate.mjs';
+import { makeRepaintTracker, lintRepaint, summarizeRepaint } from './repaint.mjs';
 import { createRequire } from 'node:module';
 const PCore = createRequire(import.meta.url)('./public/profile-core.js'); // Market Profile (shared with the chart)
 
@@ -453,7 +454,22 @@ function makeProvider(mainSymbol, mainInterval, mainBars, untilMs = 0) {
       count = Math.max(10, Math.min(CFG.maxBars, count));
       let bars = await getBars(sym, interval, count);
       if (sDate) bars = bars.filter(b => b.openTime + tfMs > sDate && (!eDate || b.openTime <= eDate));
-      if (untilMs) bars = bars.filter(b => b.openTime <= untilMs); // replay: nothing after the replay cursor
+      if (untilMs) {
+        // replay / repaint check: nothing after the cursor. The cursor is the open time of the last revealed (closed) bar.
+        const mainMs = (INTERVALS[mainInterval] || 60) * 1000, cutEnd = untilMs + mainMs;
+        if (tfMs < mainMs) bars = bars.filter(b => b.openTime < cutEnd); // lower TF: everything inside the revealed bar
+        else {
+          bars = bars.filter(b => b.openTime <= untilMs);
+          const last = bars[bars.length - 1];
+          if (last && tfMs > mainMs && last.openTime + tfMs > cutEnd) {
+            // the higher-TF bar is still forming at the cursor: rebuild it from revealed lower-TF bars instead of its final OHLC
+            const src = sym === mainSymbol ? mainBars : await getBars(sym, mainInterval, Math.min(CFG.maxBars, Math.ceil((Date.now() - last.openTime) / mainMs) + 5));
+            const part = src.filter(b => b.openTime >= last.openTime && b.openTime <= untilMs);
+            if (part.length) bars[bars.length - 1] = { ...last, open: part[0].open, high: Math.max(...part.map(b => b.high)), low: Math.min(...part.map(b => b.low)), close: part[part.length - 1].close, volume: part.reduce((v, b) => v + (b.volume || 0), 0) };
+            else bars.pop();
+          }
+        }
+      }
       return bars.map(kl);
     }
     async getSymbolInfo(tickerId) {
@@ -753,6 +769,46 @@ async function runValidation(job, spec) {
   if (rs && spec.idea) rsRecord(rs, rsSafe(spec.idea), { ...job, report }, key);
   job.state = 'done'; job.onProgress && job.onProgress(job);
 }
+// ───────── REPAINT CHECK: whole history vs bar-by-bar prefixes of the same closed bars ─────────
+const RP_MAX_CHECK = 500, RP_MAX_HIST = 5000;
+const RJOBS = new Map(); let rjobSeq = 0;
+function startRepaint(spec, onProgress) {
+  const code = String(spec.code || '');
+  if (!code.trim()) throw new Error('Нет кода скрипта');
+  const id = 'p' + (++rjobSeq) + Date.now().toString(36);
+  const job = { id, state: 'running', done: 0, total: 0, startedAt: Date.now(), error: null, report: null, cancel: false, onProgress };
+  RJOBS.set(id, job); for (const k of [...RJOBS.keys()].slice(0, -6)) RJOBS.delete(k);
+  runRepaint(job, spec).catch(e => { job.state = 'error'; job.error = e.message || String(e); job.onProgress && job.onProgress(job); });
+  return job;
+}
+async function runRepaint(job, spec) {
+  const symbol = String(spec.symbol || '').toUpperCase(), interval = normTf(spec.interval);
+  if (!symbol || !interval) throw new Error('Нет символа или таймфрейма');
+  const code = String(spec.code), inputs = spec.inputs && typeof spec.inputs === 'object' ? spec.inputs : undefined;
+  const check = Math.max(20, Math.min(RP_MAX_CHECK, Number(spec.check) || 200));
+  const hist = Math.max(check + 100, Math.min(RP_MAX_HIST, Number(spec.bars) || 1500));
+  let bars = await getBars(symbol, interval, hist, false, RP_MAX_HIST);
+  const tfMs = (INTERVALS[interval] || 60) * 1000;
+  if (bars.length && bars[bars.length - 1].openTime + tfMs > Date.now()) bars = bars.slice(0, -1); // closed bars only
+  if (bars.length < check + 50) throw new Error(`Мало истории: ${bars.length} баров`);
+  const start = bars.length - check;
+  job.total = check + 1;
+  const full = await runPine({ code, symbol, interval, inputs, barsIn: bars, keepCtx: true });
+  job.done = 1; job.onProgress && job.onProgress(job);
+  const tr = makeRepaintTracker({ bars, start, full });
+  for (let i = start; i < bars.length; i++) {
+    if (job.cancel) { job.state = 'cancelled'; job.onProgress && job.onProgress(job); return; }
+    try { tr.add(i, await runPine({ code, symbol, interval, inputs, barsIn: bars.slice(0, i + 1), until: Math.floor(bars[i].openTime / 1000), keepCtx: true })); }
+    catch (e) { tr.add(i, null, e); }
+    job.done = i - start + 2;
+    if (job.onProgress && (i % 5 === 0 || i === bars.length - 1)) job.onProgress(job);
+  }
+  const src = bars.src || sourceFor(symbol);
+  job.report = tr.finish({ title: full.title, symbol, interval, src, declaration: full.declaration, lint: lintRepaint(code), inputs: inputs || {}, ms: Date.now() - job.startedAt, at: new Date().toISOString() });
+  job.state = 'done'; job.onProgress && job.onProgress(job);
+}
+const rjobView = j => ({ id: j.id, state: j.state, done: j.done, total: j.total, error: j.error, report: j.state === 'done' ? j.report : null });
+
 // ───────── research sessions: several entry ideas, each formulated BEFORE testing, one shared trial count ─────────
 const RESEARCH_DIR = path.join(DATA_DIR, 'research'); fs.mkdirSync(RESEARCH_DIR, { recursive: true });
 const RS = new Map();
@@ -1024,7 +1080,7 @@ async function runPine(args) {
     finally { Object.assign(console, orig); }
   });
 }
-async function runPineRaw({ code, symbol, interval, limit, inputs, until, fresh, barsIn }) {
+async function runPineRaw({ code, symbol, interval, limit, inputs, until, fresh, barsIn, keepCtx }) {
   let bars = barsIn || await getBars(symbol, interval, limit, !!fresh);
   const untilMs = Number(until) > 0 ? Number(until) * 1000 : 0; // replay cursor (unix sec of the last revealed bar)
   if (untilMs) { bars = bars.filter(b => b.openTime <= untilMs); if (bars.length < 2) throw new Error('replay: слишком мало баров до курсора'); }
@@ -1042,6 +1098,7 @@ async function runPineRaw({ code, symbol, interval, limit, inputs, until, fresh,
   res.ms = Date.now() - t0;
   res.bars = bars.length;
   res.symbol = symbol; res.interval = interval; res.limit = bars.length;
+  if (keepCtx) Object.defineProperty(res, 'ctx', { value: ctx, enumerable: false }); // raw drawing objects (with ids) for the repaint check
   return res;
 }
 
@@ -1886,6 +1943,7 @@ const STATIC = {
   '/settings.js': ['public/settings.js', 'text/javascript; charset=utf-8'],
   '/onboard.js': ['public/onboard.js', 'text/javascript; charset=utf-8'],
   '/validate.js': ['public/validate.js', 'text/javascript; charset=utf-8'],
+  '/repaint.js': ['public/repaint.js', 'text/javascript; charset=utf-8'],
   '/watchlist.js': ['public/watchlist.js', 'text/javascript; charset=utf-8'],
   '/profile-core.js': ['public/profile-core.js', 'text/javascript; charset=utf-8'],
   '/profile.js': ['public/profile.js', 'text/javascript; charset=utf-8'],
@@ -2064,6 +2122,19 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/validate/cancel') {
       const j = VJOBS.get(String((await readBody(req)).id || '')); if (j && j.state === 'running') j.cancel = true;
+      return sendJSON(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/repaint') {
+      if (!localOrigin(req)) return sendJSON(res, 403, { error: 'forbidden origin' });
+      try { const j = startRepaint(await readBody(req)); return sendJSON(res, 200, { ok: true, ...rjobView(j) }); }
+      catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/api/repaint/job/')) {
+      const j = RJOBS.get(url.pathname.slice(17)); if (!j) return sendJSON(res, 200, { ok: false, error: 'нет такой проверки (сервер перезапускался?)' });
+      return sendJSON(res, 200, { ok: true, ...rjobView(j) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/repaint/cancel') {
+      const j = RJOBS.get(String((await readBody(req)).id || '')); if (j && j.state === 'running') j.cancel = true;
       return sendJSON(res, 200, { ok: true });
     }
     if (req.method === 'POST' && url.pathname === '/api/run') {
@@ -2249,6 +2320,28 @@ const server = http.createServer(async (req, res) => {
         if (idea) { if (st.emit) st.emit({ type: 'research', research: rsLoad(rs.id) }); }
         else if (st.emit) st.emit({ type: 'validation', job: job.id, report: job.report, code });
         return sendJSON(res, 200, { ok: true, summary: summarizeValidation(job.report) });
+      } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
+    }
+    // Panda: `node ql.mjs repaint [file.pine] [check]` — does the script repaint / draw back in time on the chat's chart?
+    if (req.method === 'POST' && url.pathname === '/api/agent/repaint' || req.method === 'POST' && url.pathname === '/api/agent/repaint-status') {
+      const b = await readBody(req); const st = liveFor(b.sid);
+      if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
+      try {
+        let job = url.pathname.endsWith('-status') ? RJOBS.get(String(b.id || '')) : null, code = '';
+        if (url.pathname.endsWith('-status') && !job) throw new Error('unknown job id');
+        if (!job) {
+          code = String(b.code || (st.lastGood && st.lastGood.code) || '');
+          if (!code.trim()) throw new Error('no script: pass a .pine file or run one first');
+          if (st.emit) st.emit({ type: 'status', text: 'Проверяю перерисовку…' });
+          job = startRepaint({ code, symbol: st.chart.symbol, interval: st.chart.interval, check: b.check, bars: b.bars, inputs: b.inputs },
+            j => { if (st.emit && j.state === 'running') st.emit({ type: 'status', text: `Проверяю перерисовку: ${j.done}/${j.total}…` }); });
+        }
+        const t0 = Date.now();
+        while (job.state === 'running' && Date.now() - t0 < 100000) await new Promise(r => setTimeout(r, 400));
+        if (job.state === 'running') return sendJSON(res, 200, { ok: true, summary: `STILL RUNNING (${job.done}/${job.total}). Call: node ql.mjs repaint-status ${job.id}` });
+        if (job.state !== 'done') return sendJSON(res, 200, { ok: false, error: job.error || job.state });
+        if (st.emit) st.emit({ type: 'repaint', job: job.id, report: job.report });
+        return sendJSON(res, 200, { ok: true, summary: summarizeRepaint(job.report) });
       } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
     }
     if (req.method === 'POST' && url.pathname === '/api/agent/research-plan') {
