@@ -34,7 +34,7 @@ const HOME = process.env.QL_HOME ? path.resolve(process.env.QL_HOME) : __dirname
 const DESKTOP = process.env.QL_DESKTOP === '1';
 if (HOME !== __dirname) { // agent workspace lives in HOME; refresh the shipped agent files + library on every start (app updates)
   fs.mkdirSync(path.join(HOME, 'agent', 'work'), { recursive: true });
-  for (const f of ['ql.mjs', 'system.md']) { try { fs.copyFileSync(path.join(__dirname, 'agent', f), path.join(HOME, 'agent', f)); } catch (e) { console.error(`copy agent/${f}: ${e.message}`); } }
+  for (const f of ['ql.mjs', 'system.md', 'video.md', 'research.md']) { try { fs.copyFileSync(path.join(__dirname, 'agent', f), path.join(HOME, 'agent', f)); } catch (e) { console.error(`copy agent/${f}: ${e.message}`); } }
   try { fs.cpSync(path.join(__dirname, 'library'), path.join(HOME, 'library'), { recursive: true, force: true }); } catch (e) { console.error(`copy library: ${e.message}`); }
 }
 
@@ -1774,8 +1774,8 @@ async function agentTurnClaudeCode(body, emit) {
     code: 'fix / convert / explain the given Pine code',
     pic: 'rebuild what is shown on the attached image as Pine',
     ideas: 'suggest trading-tool ideas for this market (data-driven, concise list), then build one if asked',
-    video: 'STRATEGY FROM A VIDEO: follow the "Strategy from a video" section — run `node ql.mjs youtube <link>` first, then testability gate, indicator, repaint check, strategy, validation, honest comparison with the author\'s claims',
-    research: 'RESEARCH: follow the "Research mode" section of your instructions — register 3–5 different entry ideas with research-plan BEFORE testing, then build + run + validate each with its idea id, finish with research-summary',
+    video: 'STRATEGY FROM A VIDEO: FIRST Read video.md (next to ql.mjs) and follow it step by step — it starts with `node ql.mjs youtube <link>`',
+    research: 'RESEARCH: FIRST Read research.md (next to ql.mjs) and follow it — register 3–5 different entry ideas with research-plan BEFORE testing'
   };
   const LEGACY = { chart: 'look', indicator: 'build', strategy: 'test', fix: 'code', screenshot: 'pic', brainstorm: 'ideas' };
   if (LEGACY[body.mode]) body.mode = LEGACY[body.mode];
