@@ -2,7 +2,9 @@
 (() => {
 'use strict';
 const LWC = window.LightweightCharts;
-const $ = id => document.getElementById(id);
+// Panda can live in its own window (2nd monitor): the chat panel then sits in that window's document, so $ looks there too.
+const POP = { win: null, panel: null, ph: null, poll: 0, bounds: 0 };
+const $ = id => document.getElementById(id) || (POP.panel ? POP.panel.ownerDocument.getElementById(id) : null);
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
@@ -61,11 +63,66 @@ let priceLines = [];      // { series, line }
 
 // ───────── helpers ─────────
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
-function md(s) {
-  let h = esc(s);
-  h = h.replace(/```(?:\w+)?\n([\s\S]*?)```/g, (_, c) => `<pre>${c}</pre>`);
-  h = h.replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
-  return h;
+// Markdown for Panda's answers: fenced/inline code, headings, lists, tables (GFM), quotes, hr, **bold**, *italic*, ~~strike~~, https links.
+// Everything is escaped first; only the tags below are produced.
+function mdInline(t) {
+  const ic = [];
+  let h = esc(t).replace(/`([^`\n]+)`/g, (_, c) => { ic.push(`<code>${c}</code>`); return `\u0001${ic.length - 1}\u0001`; });
+  h = h.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, a, u) => `<a href="${u}" target="_blank" rel="noopener">${a}</a>`)
+    .replace(/\*\*(?=\S)([^*\n]*?\S)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*\w])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![*\w])/g, '$1<i>$2</i>')
+    .replace(/~~(?=\S)([^~\n]*?\S)~~/g, '<s>$1</s>');
+  return h.replace(/\u0001(\d+)\u0001/g, (_, i) => ic[+i]);
+}
+function md(src) {
+  const codes = [];
+  const s = String(src == null ? '' : src).replace(/\r\n?/g, '\n')
+    .replace(/```[\w+#-]*[^\S\n]*\n?([\s\S]*?)```/g, (_, c) => { codes.push(`<pre>${esc(c.replace(/\n$/, ''))}</pre>`); return `\n\u0000${codes.length - 1}\u0000\n`; });
+  const L = s.split('\n'), out = []; let para = [];
+  const flush = () => { if (para.length) { out.push(`<p>${para.map(mdInline).join('<br>')}</p>`); para = []; } };
+  const cells = r => { let t = r.trim(); if (t.startsWith('|')) t = t.slice(1); if (t.endsWith('|') && !t.endsWith('\\|')) t = t.slice(0, -1); const r2 = []; let cur = '', tick = false; for (let k = 0; k < t.length; k++) { const ch = t[k]; if (ch === '\\' && t[k + 1] === '|') { cur += '|'; k++; } else if (ch === '`') { tick = !tick; cur += ch; } else if (ch === '|' && !tick) { r2.push(cur.trim()); cur = ''; } else cur += ch; } r2.push(cur.trim()); return r2; };
+  const isSep = l => /\|/.test(l) && cells(l).every(c => /^:?-+:?$/.test(c));
+  const LI = /^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$/;
+  for (let i = 0; i < L.length; i++) {
+    const l = L[i]; let m;
+    if ((m = l.match(/^\u0000(\d+)\u0000$/))) { flush(); out.push(codes[+m[1]]); continue; }
+    if (!l.trim()) { flush(); continue; }
+    if ((m = l.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/))) { flush(); out.push(`<div class="md-h md-h${Math.min(3, m[1].length)}">${mdInline(m[2])}</div>`); continue; }
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l)) { flush(); out.push('<hr>'); continue; }
+    if (l.includes('|') && i + 1 < L.length && isSep(L[i + 1])) {
+      flush();
+      const head = cells(l), al = cells(L[i + 1]).map(c => /^:-+:$/.test(c) ? 'center' : /-:$/.test(c) ? 'right' : '');
+      const st = j => al[j] ? ` style="text-align:${al[j]}"` : '';
+      const rows = []; i += 2;
+      while (i < L.length && L[i].includes('|') && L[i].trim()) rows.push(cells(L[i++]));
+      i--;
+      out.push(`<div class="md-tw"><table class="md-t"><thead><tr>${head.map((c, j) => `<th${st(j)}>${mdInline(c)}</th>`).join('')}</tr></thead><tbody>${
+        rows.map(r => `<tr>${head.map((_, j) => `<td${st(j)}>${mdInline(r[j] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      continue;
+    }
+    if (/^\s{0,3}>/.test(l)) {
+      flush(); const q = [];
+      while (i < L.length && /^\s{0,3}>/.test(L[i])) q.push(L[i++].replace(/^\s{0,3}>\s?/, ''));
+      i--; out.push(`<blockquote>${q.map(mdInline).join('<br>')}</blockquote>`); continue;
+    }
+    if ((m = l.match(LI))) {
+      flush();
+      const ordered = /\d/.test(m[2]), items = [];
+      while (i < L.length) {
+        const mm = L[i].match(LI);
+        if (mm && (mm[1].length >= 2 || /\d/.test(mm[2]) === ordered)) { items.push({ lvl: Math.min(3, Math.floor(mm[1].length / 2)), t: mm[3] }); i++; }
+        else if (items.length && L[i].trim() && /^\s{2,}/.test(L[i]) && !LI.test(L[i])) { items[items.length - 1].t += '\n' + L[i].trim(); i++; }
+        else break;
+      }
+      i--;
+      const tag = ordered ? 'ol' : 'ul', start = ordered ? parseInt(m[2], 10) : 1;
+      out.push(`<${tag}${ordered && start !== 1 ? ` start="${start}"` : ''}>${items.map(it => `<li${it.lvl ? ` class="md-l${it.lvl}"` : ''}>${it.t.split('\n').map(mdInline).join('<br>')}</li>`).join('')}</${tag}>`);
+      continue;
+    }
+    para.push(l);
+  }
+  flush();
+  return `<div class="md">${out.join('').replace(/\u0000(\d+)\u0000/g, (_, i) => codes[+i])}</div>`;
 }
 function fmt(n, d = 2) { return (n === null || n === undefined || !Number.isFinite(+n)) ? '—' : (+n).toFixed(d); }
 async function api(path, body) {
@@ -923,6 +980,7 @@ function setEmpty(empty) { $('chatPanel').classList.toggle('empty', empty); }
 // ───────── Panda sidebar: collapse / expand (button, rail click, Ctrl+\) ─────────
 function setChatCollapsed(c, { save = true, focus = true } = {}) {
   const p = $('chatPanel'); if (!p || EMBED) return;
+  if (POP.panel) { focusChatWin(); return; } // chat is in its own window
   const was = p.classList.contains('collapsed'); if (was === c) return;
   p.classList.toggle('collapsed', c);
   if (save) store.set('ql.chat.collapsed', c);
@@ -940,6 +998,107 @@ if (!EMBED) {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'Backslash') { e.preventDefault(); setChatCollapsed(!$('chatPanel').classList.contains('collapsed')); }
   });
 }
+// ───────── chat width (drag the right border) and text size (A− / A+) ─────────
+const CHAT_FS = [12, 13, 14, 15, 16, 17, 18, 19];
+const clampChatW = w => Math.round(Math.max(320, Math.min(w, 1000, window.innerWidth - 480)));
+if (!EMBED) {
+  const p = $('chatPanel'), rz = $('chatResizer');
+  let fs = store.get('ql.chat.fs', 13); if (!CHAT_FS.includes(fs)) fs = 13;
+  const applyFs = () => { p.style.setProperty('--chat-fs', fs + 'px'); $('chatFsDown').disabled = fs <= CHAT_FS[0]; $('chatFsUp').disabled = fs >= CHAT_FS[CHAT_FS.length - 1]; };
+  const stepFs = d => { fs = CHAT_FS[Math.max(0, Math.min(CHAT_FS.length - 1, CHAT_FS.indexOf(fs) + d))]; store.set('ql.chat.fs', fs); applyFs(); };
+  applyFs();
+  $('chatFsDown').onclick = () => stepFs(-1); $('chatFsUp').onclick = () => stepFs(1);
+  const setW = w => { if (w) p.style.setProperty('--chat-w', clampChatW(w) + 'px'); else p.style.removeProperty('--chat-w'); };
+  setW(store.get('ql.chat.w', 0));
+  rz.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return; e.preventDefault();
+    rz.setPointerCapture(e.pointerId); rz.classList.add('drag'); p.classList.add('no-anim'); document.body.classList.add('resizing-chat');
+    const left = p.getBoundingClientRect().left; let w = p.offsetWidth, raf = 0;
+    const mv = ev => { w = clampChatW(ev.clientX - left); if (!raf) raf = requestAnimationFrame(() => { raf = 0; setW(w); window.dispatchEvent(new Event('resize')); }); };
+    const up = () => {
+      rz.removeEventListener('pointermove', mv); rz.removeEventListener('pointerup', up); rz.removeEventListener('pointercancel', up);
+      rz.classList.remove('drag'); p.classList.remove('no-anim'); document.body.classList.remove('resizing-chat');
+      store.set('ql.chat.w', w); window.dispatchEvent(new Event('resize'));
+    };
+    rz.addEventListener('pointermove', mv); rz.addEventListener('pointerup', up); rz.addEventListener('pointercancel', up);
+  });
+  rz.addEventListener('dblclick', () => { store.set('ql.chat.w', 0); setW(0); window.dispatchEvent(new Event('resize')); });
+  window.addEventListener('resize', () => { if (!rz.classList.contains('drag') && !POP.panel) setW(store.get('ql.chat.w', 0)); });
+}
+
+// ───────── Panda in its own window ─────────
+// The chat panel (DOM + listeners) moves into a same-origin popup; this page keeps running it, so chart actions,
+// cards and scripts work exactly as before. Closing the popup (or the ⧉ button) moves the panel back.
+const desk = window.pandichDesktop;
+const tPop = x => (window.QLI18n ? window.QLI18n.t(x) : x);
+const winBounds = w => { try { return { x: w.screenX, y: w.screenY, w: w.outerWidth, h: w.outerHeight }; } catch { return null; } };
+function focusChatWin() { if (desk && desk.focusChat) desk.focusChat().catch(() => { /* no window */ }); else try { POP.win && POP.win.focus(); } catch { /* closed */ } }
+function focusMain() { if (desk && desk.focusMain) desk.focusMain().catch(() => { /* hidden */ }); else try { window.focus(); } catch { /* ignore */ } }
+function popOutChat() {
+  if (EMBED) return;
+  if (POP.panel) { dockChat(true); return; }
+  if (POP.win && !POP.win.closed) { focusChatWin(); return; }
+  const b = store.get('ql.chat.pop', null);
+  const W = b ? b.w : Math.max(440, Math.min(640, $('chatPanel').offsetWidth + 60)), H = b ? b.h : Math.min(window.screen.availHeight - 60, 920);
+  const lang = (window.QLI18n && window.QLI18n.lang) || 'ru';
+  const w = window.open(`/chat.html?lang=${lang}`, 'pandaChat', `popup=yes,width=${W},height=${H}` + (b ? `,left=${b.x},top=${b.y}` : ''));
+  if (!w) { addMsg('err', '⚠ ' + esc(tPop('Не удалось открыть отдельное окно: всплывающие окна заблокированы. Разрешите их для этой страницы.'))); return; }
+  POP.win = w;
+  const t0 = Date.now();
+  const iv = setInterval(() => {
+    let d = null; try { d = w.document; } catch { /* navigating */ }
+    if (w.closed || Date.now() - t0 > 15000) { clearInterval(iv); if (POP.win === w && !POP.panel) { POP.win = null; try { w.close(); } catch { /* gone */ } } return; }
+    if (d && d.readyState === 'complete' && d.getElementById('chatHost')) { clearInterval(iv); attachPop(w); }
+  }, 50);
+}
+function attachPop(w) {
+  const d = w.document, p = $('chatPanel');
+  const ph = document.createElement('div'); ph.className = 'chat-popped';
+  ph.title = 'Panda открыта в отдельном окне — нажмите, чтобы перейти к ней';
+  ph.innerHTML = `${$('chatExpandBtn').innerHTML}<span class="chat-rail-label">Panda ⧉</span><button class="icon-btn pop-back" title="Вернуть Panda в это окно"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><path d="M6 2.5v11M8.9 6.2L10.8 8l-1.9 1.8"/></svg></button>`;
+  ph.onclick = e => { if (e.target.closest('.pop-back')) dockChat(true); else focusChatWin(); };
+  p.parentNode.insertBefore(ph, p);
+  POP.ph = ph; POP.panel = p;
+  p.classList.add('popped'); p.classList.remove('collapsed');
+  d.getElementById('chatHost').appendChild(p); // adopts the panel (listeners stay attached)
+  document.body.classList.add('chat-out');
+  $('chatPopBtn').title = 'Вернуть Panda в окно графика';
+  d.addEventListener('click', e => { if (!$('composer').contains(e.target)) $('plusMenu').classList.add('hidden'); });
+  d.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'Backslash') { e.preventDefault(); focusMain(); } });
+  w.addEventListener('pagehide', () => dockChat(false));
+  POP.poll = setInterval(() => { if (w.closed) dockChat(false); }, 600);
+  POP.bounds = setInterval(() => { const b = winBounds(w); if (b && b.w > 200 && b.h > 200) store.set('ql.chat.pop', b); }, 2000);
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 30);
+  const cb = $('chatBody'); cb.scrollTop = cb.scrollHeight;
+  setTimeout(() => { try { $('prompt').focus(); } catch { /* ignore */ } }, 60);
+}
+function dockChat(closeWin) {
+  const w = POP.win, p = POP.panel;
+  POP.win = null; if (!p) return;
+  clearInterval(POP.poll); clearInterval(POP.bounds);
+  const b = w && !w.closed ? winBounds(w) : null; if (b && b.w > 200 && b.h > 200) store.set('ql.chat.pop', b);
+  POP.ph.replaceWith(p); // back into this document
+  POP.ph = null; POP.panel = null;
+  p.classList.remove('popped'); store.set('ql.chat.collapsed', false);
+  document.body.classList.remove('chat-out');
+  $('chatPopBtn').title = 'Открыть Panda в отдельном окне (на второй монитор)';
+  if (closeWin && w && !w.closed) try { w.close(); } catch { /* gone */ }
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 30);
+  const cb = $('chatBody'); cb.scrollTop = cb.scrollHeight;
+}
+if (!EMBED) {
+  $('chatPopBtn').onclick = popOutChat;
+  window.addEventListener('pagehide', () => { if (POP.win && !POP.win.closed) try { POP.win.close(); } catch { /* gone */ } });
+  // a dialog opened from the detached chat (report, settings, inputs…) appears here — bring this window to the front
+  const DLG = '.ind-ov,.ob-ov,.rp-modal,.lib-modal:not(.hidden),.ss-modal:not(.hidden)';
+  new MutationObserver(muts => {
+    if (!POP.panel) return;
+    for (const m of muts) {
+      const els = m.type === 'childList' ? [...m.addedNodes] : [m.target];
+      if (els.some(el => el.nodeType === 1 && el.parentNode === document.body && el.matches(DLG))) { focusMain(); return; }
+    }
+  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+} else { const pb = $('chatPopBtn'); if (pb) pb.remove(); }
 function addMsg(cls, html) {
   setEmpty(false);
   const d = document.createElement('div'); d.className = 'msg ' + cls; d.innerHTML = html; msgs.appendChild(d);

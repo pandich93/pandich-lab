@@ -2163,6 +2163,7 @@ const STATIC = {
   '/i18n.js': ['public/i18n.js', 'text/javascript; charset=utf-8'],
   '/i18n-dict.js': ['public/i18n-dict.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['public/style.css', 'text/css; charset=utf-8'],
+  '/chat.html': ['public/chat.html', 'text/html; charset=utf-8'],
   '/vendor/lwc.js': ['node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js', 'text/javascript; charset=utf-8'],
 };
 

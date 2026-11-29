@@ -3,7 +3,7 @@
 // keeps it alive in the tray / menu bar (Watch mode keeps working with the window closed), first-run setup wizard,
 // optional auto-update from GitHub Releases.
 'use strict';
-const { app, BrowserWindow, Tray, Menu, shell, ipcMain, nativeImage, Notification } = require('electron');
+const { app, BrowserWindow, Tray, Menu, shell, ipcMain, nativeImage, Notification, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -158,11 +158,17 @@ function createMain() {
   S.win.loadURL(`http://127.0.0.1:${S.port}/?lang=${curLang()}`);
   S.win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) S.win.show(); });
   S.win.on('focus', () => autoCheck(UPDATE_ON_OPEN_GAP)); // opening the app (tray/dock/taskbar) also looks for a new release
-  S.win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url) && !url.startsWith(`http://127.0.0.1:${S.port}`)) shell.openExternal(url); return { action: 'deny' }; });
+  S.win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith(`http://127.0.0.1:${S.port}/chat.html`)) return { action: 'allow', overrideBrowserWindowOptions: chatWinOptions() }; // Panda in its own window
+    if (/^https?:/.test(url) && !url.startsWith(`http://127.0.0.1:${S.port}`)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  S.win.webContents.on('did-create-window', (w, { url }) => { if (url.startsWith(`http://127.0.0.1:${S.port}/chat.html`)) setupChatWin(w); });
   S.win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(`http://127.0.0.1:${S.port}`)) { e.preventDefault(); shell.openExternal(url); } });
   // microphone is not used (voice input = OS dictation); allow notifications only
   S.win.webContents.session.setPermissionRequestHandler((wc, perm, cb) => cb(perm === 'notifications'));
   S.win.on('close', e => {
+    if (S.chatWin && !S.chatWin.isDestroyed()) S.chatWin.close(); // the chat panel goes back into the main page
     if (S.quitting) return;
     e.preventDefault(); S.win.hide(); // keep running for Watch mode
     if (!settings.trayHintShown && Notification.isSupported()) {
@@ -170,6 +176,34 @@ function createMain() {
       settings.trayHintShown = true; saveSettings();
     }
   });
+}
+// Panda's own window (chat moved out of the main page): remembers its monitor, position, size and maximized state
+function chatWinOptions() {
+  const o = { width: 560, height: 880, minWidth: 360, minHeight: 420, backgroundColor: '#131416', title: 'Panda — Pandich Lab', icon: ICON, autoHideMenuBar: true };
+  const b = settings.chatBounds;
+  const visible = b && screen.getAllDisplays().some(d => { const a = d.workArea; return b.x < a.x + a.width - 80 && b.x + b.width > a.x + 80 && b.y >= a.y - 20 && b.y < a.y + a.height - 80; });
+  if (visible) Object.assign(o, { x: b.x, y: b.y, width: Math.max(360, b.width), height: Math.max(420, b.height) });
+  return o;
+}
+function setupChatWin(w) {
+  S.chatWin = w;
+  if (settings.chatMax) w.maximize();
+  const save = () => {
+    if (w.isDestroyed()) return;
+    settings.chatMax = w.isMaximized();
+    if (!w.isMaximized() && !w.isMinimized() && !w.isFullScreen()) settings.chatBounds = w.getBounds();
+    saveSettings();
+  };
+  let t = null; const later = () => { clearTimeout(t); t = setTimeout(save, 700); };
+  w.on('move', later); w.on('resize', later); w.on('maximize', later); w.on('unmaximize', later); w.on('close', save);
+  w.on('closed', () => { clearTimeout(t); if (S.chatWin === w) S.chatWin = null; });
+  w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url) && !url.startsWith(`http://127.0.0.1:${S.port}`)) shell.openExternal(url); return { action: 'deny' }; });
+  w.webContents.on('will-navigate', (e, url) => { e.preventDefault(); if (!url.startsWith(`http://127.0.0.1:${S.port}`)) shell.openExternal(url); });
+}
+function focusChat() {
+  const w = S.chatWin; if (!w || w.isDestroyed()) return false;
+  if (w.isMinimized()) w.restore();
+  w.show(); w.focus(); return true;
 }
 function showMain() {
   if (!settings.setupDone) { openSetup(); return; }
@@ -426,6 +460,8 @@ ipcMain.handle('app:checkUpdates', guard(() => checkUpdates(true)));
 ipcMain.handle('app:updateState', guard(() => ({ ...U, mac: undefined, current: app.getVersion() })));
 ipcMain.handle('app:installUpdate', guard(() => installUpdate(true)));
 ipcMain.handle('app:setLang', guard(l => applyLang(l)));
+ipcMain.handle('app:focusChat', guard(() => focusChat()));
+ipcMain.handle('app:focusMain', guard(() => { showMain(); return true; }));
 ipcMain.handle('app:restartServer', guard(async () => { await stopServer(); return true; })); // exit → auto-restart + reload
 ipcMain.handle('app:logTail', guard(() => {
   try {

@@ -93,6 +93,7 @@ If asked to mark levels — draw them (hline/rect/text) after `draw-clear` of yo
 
 ## Reply
 Short, in the user's language (the app also passes the interface language — Russian, Uzbek or English). Do not paste the whole code — the app shows it and the chart already has it.
+The chat renders Markdown: headings, lists, **bold**, *italic*, `code`, links and tables. Keep tables to 2–4 columns with short cells (the chat panel can be narrow); put long explanations in text, not in table cells.
 
 ## Built-in library
 `../library/*.pine` holds tested Pine v6 scripts for this runtime (MAs, VWAP, BB/KC, Supertrend, Ichimoku, RSI/MACD/Stoch/ADX, prev-day levels, pivots, sessions, swing structure HH/HL/BOS, FVG boxes, squeeze, an EMA+ATR strategy). Read one first when you need a known-good idiom (request.security without repaint, box/label management, alertcondition) instead of guessing.

@@ -13,4 +13,6 @@ contextBridge.exposeInMainWorld('pandichDesktop', {
   restartServer: () => ipcRenderer.invoke('app:restartServer'),
   logTail: () => ipcRenderer.invoke('app:logTail'),
   setLang: l => ipcRenderer.invoke('app:setLang', l),
+  focusChat: () => ipcRenderer.invoke('app:focusChat'),
+  focusMain: () => ipcRenderer.invoke('app:focusMain'),
 });
