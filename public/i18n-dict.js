@@ -1457,4 +1457,9 @@ window.QL_I18N_DICT = {
   "Каждый график — свой символ, ТФ, тип и скрипты. Панель рисования, Panda и Pine-редактор работают с активным графиком (синяя рамка) — кликните по нужному.": ["Each chart has its own symbol, timeframe, type and scripts. The drawing toolbar, Panda and the Pine editor work on the active chart (blue border) — click the one you need.", "Har bir grafikning o'z simvoli, taymfreymi, turi va skriptlari bor. Chizish paneli, Panda va Pine-muharrir faol grafik (ko'k ramka) bilan ishlaydi — keraklisini bosing."],
   "Сигнал Watch включён": ["Watch signal is on", "Watch signali yoqildi"],
   "Редактор работает с графиком {0}: текст остался, «Запустить» добавит его на этот график": ["The editor works on chart {0}: the text stays, Run adds it to this chart", "Muharrir {0}-grafik bilan ishlayapti: matn qoldi, «Ishga tushirish» uni shu grafikka qo'shadi"],
+  "Перевес (бэктест)": ["Edge (backtest)", "Ustunlik (backtest)"],
+  "Перерисовка": ["Repainting", "Qayta chizish"],
+  "не запускалась": ["not run", "ishga tushirilmagan"],
+  "Сводка проверок стратегии": ["Strategy checks summary", "Strategiya tekshiruvlari xulosasi"],
+  "Точно отключить?": ["Disconnect for sure?", "Rostdan uzilsinmi?"],
 };

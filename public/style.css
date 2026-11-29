@@ -948,3 +948,12 @@ button.dset-mi:hover{background:#2a2d34}
 /* Replay inside a small multi-chart cell: a compact bar that leaves the chart visible */
 body.embed .rp-bar{bottom:4px;gap:4px;padding:3px 5px;font-size:11px;border-radius:8px;max-width:calc(100% - 8px)}
 body.embed .rp-bar .rp-lbl, body.embed .rp-bar .rp-sep{display:none}
+/* summary of all checks of a strategy in the chat */
+.checks-card{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0;font-size:12px;background:rgba(255,255,255,.02)}
+.checks-card .ck-h{font-weight:600;margin-bottom:4px}
+.checks-card table{width:100%;border-collapse:collapse}
+.checks-card td{padding:2px 4px;border-top:1px solid rgba(255,255,255,.05)}
+.checks-card td:first-child{color:var(--muted,#8a8f98);width:45%}
+.checks-card .ck-ok{color:var(--green,#26a69a)}.checks-card .ck-bad{color:var(--red,#ef5350)}.checks-card .ck-mid{color:#f5a524}
+/* a destructive button armed by the first click */
+.armed{background:var(--red,#ef5350)!important;color:#fff!important;border-color:transparent!important}

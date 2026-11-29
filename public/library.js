@@ -75,7 +75,7 @@ function render() {
   list.querySelectorAll('[data-star]').forEach(b => b.onclick = () => toggleFav(b.dataset.star));
   list.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => addByKey(b.dataset.edit, true));
   list.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
-    const f = b.dataset.del.slice(2); if (!window.confirm(`Удалить «${f}»? Файл будет перенесён в scripts/_deleted.`)) return; // eslint-disable-line no-alert
+    const f = b.dataset.del.slice(2); if (!window.QLArm(b)) return; // the file goes to scripts/_deleted
     await api('/api/scripts/delete', { file: f }); L.mine = await api('/api/scripts'); render();
   });
 }
@@ -128,7 +128,7 @@ function wireTpl() {
   };
   $('libList').querySelectorAll('[data-apply]').forEach(b => b.onclick = () => apply(b.dataset.apply, true));
   $('libList').querySelectorAll('[data-addt]').forEach(b => b.onclick = () => apply(b.dataset.addt, false));
-  $('libList').querySelectorAll('[data-delt]').forEach(b => b.onclick = async () => { if (!window.confirm('Удалить шаблон?')) return; await api('/api/templates/delete', { id: b.dataset.delt }); L.templates = await api('/api/templates'); render(); }); // eslint-disable-line no-alert
+  $('libList').querySelectorAll('[data-delt]').forEach(b => b.onclick = async () => { if (!window.QLArm(b)) return; await api('/api/templates/delete', { id: b.dataset.delt }); L.templates = await api('/api/templates'); render(); }); // eslint-disable-line no-alert
 }
 
 $('libQ').oninput = e => { L.q = e.target.value; render(); };
@@ -191,7 +191,7 @@ async function renderLays() {
     const it = await api('/api/layouts/get?id=' + encodeURIComponent(r.dataset.id)); if (!it || !it.data) return;
     store.set('ql.layout.current', { id: it.id, name: it.name }); applySnapshot(it.data);
   });
-  p.querySelectorAll('[data-dl]').forEach(b => b.onclick = async () => { if (!window.confirm('Удалить макет?')) return; await api('/api/layouts/delete', { id: b.dataset.dl }); renderLays(); }); // eslint-disable-line no-alert
+  p.querySelectorAll('[data-dl]').forEach(b => b.onclick = async () => { if (!window.QLArm(b)) return; await api('/api/layouts/delete', { id: b.dataset.dl }); renderLays(); }); // eslint-disable-line no-alert
 }
 $('layoutsBtn').onclick = e => {
   e.stopPropagation();

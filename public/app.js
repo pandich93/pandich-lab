@@ -1258,6 +1258,15 @@ async function applyAgentScript(targetRef, name, code, result) {
   const P = PNL(); P && P.onScriptChanged(s);
 }
 
+// destructive buttons ask on the button itself: the first click arms it («Точно удалить?» for 3 s), the second one acts — no system dialog
+window.QLArm = (btn, text) => {
+  if (!btn) return true;
+  if (btn.dataset.armed === '1') { btn.dataset.armed = ''; return true; }
+  const old = btn.innerHTML; btn.dataset.armed = '1'; btn.classList.add('armed');
+  btn.textContent = window.QLI18n ? window.QLI18n.t(text || 'Точно удалить?') : (text || 'Точно удалить?');
+  setTimeout(() => { if (btn.dataset.armed === '1') { btn.dataset.armed = ''; btn.classList.remove('armed'); btn.innerHTML = old; } }, 3000);
+  return false;
+};
 // the right-panel rail (Pine editor, object tree) lives in the main window and works on the active chart
 function PNL() { try { return EMBED ? window.parent.QLPanels : window.QLPanels; } catch { return null; } }
 // every chart (main page and each multi-chart cell) exposes this: Panda works on the ACTIVE chart, the chat lives in the main window
@@ -1310,6 +1319,7 @@ async function send(text, opts = {}) {
   // the running step + how long the turn has been going (a long video check can take 10+ minutes)
   const T = x => (window.QLI18n ? window.QLI18n.t(x) : x);
   const t0 = Date.now(); let stText = T('Думаю');
+  const turnChecks = [];
   const stTick = setInterval(() => { if (statusEl.isConnected) statusEl.textContent = `${stText} · ${mmss(Date.now() - t0)}`; }, 1000);
   setBusy(true);
   const ctrl = new AbortController(); S.abort = ctrl;
@@ -1332,7 +1342,7 @@ async function send(text, opts = {}) {
         if (!line.trim()) continue;
         let ev; try { ev = JSON.parse(line); } catch { continue; }
         if (ev.type === 'status') { stText = T(ev.text.replace(/…$/, '')); statusEl.textContent = `${stText} · ${mmss(Date.now() - t0)}`; }
-        else if (ev.type === 'stats') msgs.insertBefore(statsLine(ev), statusEl);
+        else if (ev.type === 'stats') { const cc = checksCard(S.chatChecks = (S.chatChecks || []).concat(turnChecks)); if (cc && turnChecks.length) msgs.insertBefore(cc, statusEl); msgs.insertBefore(statsLine(ev), statusEl); }
         else if (ev.type === 'text') { msgs.insertBefore(Object.assign(document.createElement('div'), { className: 'msg ai', innerHTML: md(ev.text) }), statusEl); }
         else if (ev.type === 'run') {
           const d = document.createElement('details'); d.className = 'run ' + (ev.ok ? 'ok' : 'bad');
@@ -1344,7 +1354,12 @@ async function send(text, opts = {}) {
         else if (ev.type === 'video') msgs.insertBefore(videoCard(ev.video), statusEl);
         else if (ev.type === 'ytdlp-missing') msgs.insertBefore(ytdlpCard(), statusEl);
         else if (ev.type === 'research' && window.QLValidate) { const c = window.QLValidate.researchCard(ev.research); if (!c.isConnected) msgs.insertBefore(c, statusEl); }
-        else if (ev.type === 'validation' && window.QLValidate) msgs.insertBefore(window.QLValidate.chatCard(ev.report, target.id && local ? S.scripts.find(x => x.id === target.id) : null), statusEl);
+        if (ev.type === 'validation' && ev.report) turnChecks.push({ k: 'validation', verdict: ev.report.verdict });
+        else if (ev.type === 'repaint' && ev.report) turnChecks.push({ k: 'repaint', verdict: ev.report.verdict });
+        else if (ev.type === 'crosscheck' && ev.report) turnChecks.push({ k: 'crosscheck', verdict: ev.report.verdict });
+        else if (ev.type === 'examples' && ev.report) turnChecks.push({ k: 'examples', verdict: ev.report.verdict });
+        else if (ev.type === 'forward' && ev.test) turnChecks.push({ k: 'forward', verdict: ev.test.verdict, state: ev.test.state });
+        if (ev.type === 'validation' && window.QLValidate) msgs.insertBefore(window.QLValidate.chatCard(ev.report, target.id && local ? S.scripts.find(x => x.id === target.id) : null), statusEl);
         else if (ev.type === 'forward' && window.QLForward) msgs.insertBefore(window.QLForward.chatCard(ev.test), statusEl);
         else if (ev.type === 'crosscheck') msgs.insertBefore(crosscheckCard(ev.report), statusEl);
         else if (ev.type === 'examples') msgs.insertBefore(examplesCard(ev.report), statusEl);
@@ -1375,12 +1390,28 @@ $('stopBtn').onclick = () => S.abort && S.abort.abort();
 async function newChat() {
   await api('/api/reset', { sessionId: S.sessionId });
   S.sessionId = 'sess-' + Math.random().toString(36).slice(2); store.set('ql.session', S.sessionId);
-  msgs.innerHTML = ''; setEmpty(true); examplesOpen = true; renderTasks();
+  msgs.innerHTML = ''; setEmpty(true); examplesOpen = true; renderTasks(); S.chatChecks = [];
   // a script Panda selected in the previous chat must not be silently rewritten by the next request (a user's own pick stays)
   if (S.agentPick) { try { const p = S.agentPick; if (p.C.selected() && p.C.selected().id === p.id) p.C.select(null); } catch { /* cell gone */ } S.agentPick = null; renderEditChip(); }
 }
 $('newChatBtn').onclick = newChat;
 renderTasks(); autoGrow();
+// one place for the whole check of a strategy: edge, repainting, portability, the author's examples, forward test
+const CHECK_KINDS = [['validation', 'Перевес (бэктест)'], ['repaint', 'Перерисовка'], ['crosscheck', 'Переносимость'], ['examples', 'Примеры автора'], ['forward', 'Форвард-тест']];
+function checksCard(evs) {
+  const T = x => (window.QLI18n ? window.QLI18n.t(x) : x);
+  const last = {}; for (const e of evs) if (e && CHECK_KINDS.some(([k]) => k === e.k)) last[e.k] = e;
+  if (Object.keys(last).length < 2) return null;
+  const tone = c => /^(no|bad|crit|repaint|future|lookahead|opposite|far)/.test(c || '') ? 'bad' : /^(ok|clean|pass|forward|portable|match|good)/.test(c || '') ? 'ok' : 'mid';
+  const rows = CHECK_KINDS.map(([k, name]) => {
+    const e = last[k]; if (!e) return `<tr><td>${esc(T(name))}</td><td class="muted">${esc(T('не запускалась'))}</td></tr>`;
+    const v = e.verdict || {}, title = typeof v === 'string' ? v : (v.title || v.code || e.state || '—');
+    return `<tr><td>${esc(T(name))}</td><td class="ck-${tone(typeof v === 'string' ? v : v.code)}">${esc(title)}</td></tr>`;
+  }).join('');
+  const el = document.createElement('div'); el.className = 'checks-card';
+  el.innerHTML = `<div class="ck-h">${esc(T('Сводка проверок стратегии'))}</div><table>${rows}</table>`;
+  return el;
+}
 // what a Panda turn spent: time, turns, tool calls by kind, the longest step, refused commands
 function mmss(ms) { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
 function statsLine(e) {
@@ -1408,8 +1439,15 @@ function restoreChat(events, opts = {}) {
     else if (e.k === 'research' && window.QLJournal) msgs.appendChild(window.QLJournal.researchCard(e));
     else if (e.k === 'crosscheck') msgs.appendChild(crosscheckCard(e));
     else if (e.k === 'examples') msgs.appendChild(examplesCard(e));
-    else if (e.k === 'stats') msgs.appendChild(statsLine(e));
+    else if (e.k === 'stats') {
+      // the summary after a turn that ran checks: everything checked in the chat up to here
+      const i = events.indexOf(e), prevStats = events.map(x => x.k).lastIndexOf('stats', i - 1);
+      const ranNow = events.slice(prevStats + 1, i).some(x => CHECK_KINDS.some(([k]) => k === x.k));
+      const cc = ranNow ? checksCard(events.slice(0, i)) : null; if (cc) msgs.appendChild(cc);
+      msgs.appendChild(statsLine(e));
+    }
   }
+  S.chatChecks = (events || []).filter(x => CHECK_KINDS.some(([k]) => k === x.k));
   setEmpty(!msgs.children.length);
   if (!opts.keepScroll) $('chatBody').scrollTop = $('chatBody').scrollHeight;
 }

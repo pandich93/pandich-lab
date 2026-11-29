@@ -47,7 +47,7 @@ function render() {
       <div class="wt-h">Журнал</div>
       ${(data.events || []).length ? data.events.map(evHTML).join('') : '<div class="wt-note">Срабатываний ещё не было.</div>'}
     </div>`;
-  body.querySelectorAll('[data-a]').forEach(el => el.onclick = () => act(el.dataset.a, el.dataset.id));
+  body.querySelectorAll('[data-a]').forEach(el => el.onclick = () => act(el.dataset.a, el.dataset.id, el));
   if (form) wireForm();
 }
 function cardHTML(w) {
@@ -105,7 +105,7 @@ async function srcCode(src) {
   const r = await api('/api/scripts/file?f=' + encodeURIComponent(src.slice(2))); return r && r.code ? { code: r.code, inputs: {} } : null;
 }
 
-async function act(a, id) {
+async function act(a, id, el) {
   const t = data && data.telegram || {};
   if (a === 'msgx') { msg = null; render(); }
   else if (a === 'tgedit') { tgEdit = true; render(); }
@@ -119,7 +119,7 @@ async function act(a, id) {
     else { msg = { text: `Готово: @${r.bot} → ${r.chatTitle}. Отправил тестовое сообщение.` }; tgEdit = false; api('/api/telegram/test', {}); }
     await refresh();
   } else if (a === 'tgtest') { const r = await api('/api/telegram/test', {}); msg = r.ok ? { text: 'Тестовое сообщение отправлено — проверь Telegram.' } : { err: true, text: r.error }; render(); }
-  else if (a === 'tgclear') { if (!confirmInline('Отключить Telegram и забыть токен?')) return; await api('/api/settings/telegram', { clear: true }); tgEdit = false; await refresh(); }
+  else if (a === 'tgclear') { if (!window.QLArm(el, 'Точно отключить?')) return; await api('/api/settings/telegram', { clear: true }); tgEdit = false; await refresh(); }
   else if (a === 'new') {
     try { savedScripts = await api('/api/scripts'); } catch { savedScripts = []; }
     const first = S.scripts[S.selectedId ? S.scripts.findIndex(s => s.id === S.selectedId) : 0] || S.scripts[0];
@@ -138,7 +138,7 @@ async function act(a, id) {
     const p = r.probe;
     msg = { text: `Сигнал «${r.watch.name}» создан. «${p.title}» работает; на последнем закрытом баре (${ft(p.barTime)}) ${p.hits.length ? 'было бы ' + p.hits.length + ' срабатывание(й)' : 'срабатываний нет'}. Дальше — уведомления на каждом новом закрытом баре.` };
     form = null; await refresh();
-  } else if (a === 'del') { if (!confirmInline('Удалить сигнал?')) return; await api('/api/watch/delete', { id }); await refresh(); }
+  } else if (a === 'del') { if (!window.QLArm(el)) return; await api('/api/watch/delete', { id }); await refresh(); }
   else if (a === 'test') {
     msg = { text: 'Пересчитываю…' }; render();
     const r = await api('/api/watch/test', { id });
@@ -152,7 +152,6 @@ document.addEventListener('change', async e => {
   const r = await api('/api/watch/toggle', { id, enabled: e.target.checked }); if (!r.ok) msg = { err: true, text: r.error };
   await refresh();
 });
-function confirmInline(q) { return window.confirm(q); } // eslint-disable-line no-alert
 
 // ───────── browser notifications for new events (any watch, server-side) ─────────
 function askNotify() { try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch { /* unsupported */ } }

@@ -99,7 +99,7 @@
       view.querySelector('[data-a="md"]').onclick = () => download(`panda-${(j.title || 'chat').replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 40)}-${new Date(j.created).toISOString().slice(0, 10)}.md`, toMarkdown(j));
       view.querySelector('[data-a="ren"]').onclick = async () => { const t = prompt(T('Новое название чата'), j.title || ''); if (t && t.trim()) { await post('/api/journal-rename', { id, title: t.trim() }); await reload(); show(id); } };
       view.querySelector('[data-a="del"]').onclick = async () => {
-        if (!confirm(T('Удалить этот чат из истории? Файл переносится в папку _deleted, его можно вернуть вручную.'))) return;
+        if (!window.QLArm(view.querySelector('[data-a="del"]'))) return; // the file goes to the _deleted folder
         const r2 = await post('/api/journal-delete', { id }); if (!r2.ok) { alert(r2.error); return; }
         if (id === S.sessionId) document.getElementById('newChatBtn').click();
         sel = null; view.innerHTML = `<div class="ind-empty">${esc(T('Удалено.'))}</div>`; await reload();

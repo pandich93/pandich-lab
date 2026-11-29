@@ -359,6 +359,8 @@ async function fetchBinance(symbol, interval, limit) {
 async function getBars(symbol, interval, limit, fresh = false, cap = CFG.maxBars) {
   interval = normTf(interval);
   if (!interval) throw new Error('Unsupported interval');
+  // app start: the page asks for a broker symbol (XAUUSDm) while the MT5 bridge is still connecting → wait for it instead of failing on Binance
+  if (MT5.starting && !CRYPTO_RE.test(symbol)) { try { await Promise.race([MT5.starting, new Promise(r => setTimeout(r, 15000))]); } catch { /* falls back below */ } }
   limit = Math.max(50, Math.min(cap, Number(limit) || CFG.defaultBars));
   const key = `${symbol}|${interval}|${limit}`;
   const hit = barCache.get(key);
@@ -1587,6 +1589,8 @@ function jrRecorder(b) {
     else if (ev.type === 'script') j.events.push({ t, k: 'script', name: ev.name || '' });
     else if (ev.type === 'chart') j.events.push({ t, k: 'chart', symbol: ev.symbol, interval: ev.interval });
     else if (ev.type === 'error') j.events.push({ t, k: 'error', text: String(ev.text || '').slice(0, 2000) });
+    else if (ev.type === 'repaint' && ev.report) j.events.push({ t, k: 'repaint', title: ev.report.title || '', verdict: ev.report.verdict });
+    else if (ev.type === 'forward' && ev.test) j.events.push({ t, k: 'forward', name: ev.test.name, state: ev.test.state, verdict: ev.test.verdict, n: ev.test.n });
     else if (ev.type === 'stats') j.events.push({ t, k: 'stats', ms: ev.ms, turns: ev.turns, tools: ev.tools, longest: ev.longest, denied: ev.denied, costUsd: ev.costUsd, tokens: ev.tokens });
     else if (ev.type === 'validation' && ev.report) {
       const job = jrId(ev.job) || 'v' + t.toString(36);
