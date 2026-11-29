@@ -1462,11 +1462,13 @@ async function agentTurnClaudeCode(body, emit) {
     code: 'fix / convert / explain the given Pine code',
     pic: 'rebuild what is shown on the attached image as Pine',
     ideas: 'suggest trading-tool ideas for this market (data-driven, concise list), then build one if asked',
+    video: 'STRATEGY FROM A VIDEO: follow the "Strategy from a video" section — run `node ql.mjs youtube <link>` first, then testability gate, indicator, repaint check, strategy, validation, honest comparison with the author\'s claims',
     research: 'RESEARCH: follow the "Research mode" section of your instructions — register 3–5 different entry ideas with research-plan BEFORE testing, then build + run + validate each with its idea id, finish with research-summary',
   };
   const LEGACY = { chart: 'look', indicator: 'build', strategy: 'test', fix: 'code', screenshot: 'pic', brainstorm: 'ideas' };
   if (LEGACY[body.mode]) body.mode = LEGACY[body.mode];
   if (MODES[body.mode]) ctxLines.push(`[Mode: ${MODES[body.mode]}]`);
+  else if (/(?:youtube\.com\/(?:watch|shorts|live)|youtu\.be\/)/i.test(String(body.text || ''))) ctxLines.push(`[Mode: ${MODES.video}]`);
   const LANG_NAME = { en: 'English', uz: "Uzbek (Latin script, O'zbekcha)", ru: 'Russian' };
   if (LANG_NAME[body.lang]) ctxLines.push(`[Interface language: ${LANG_NAME[body.lang]} — reply in this language unless the user writes in another one]`);
   const imgs = saveImages(body.images);
@@ -1901,6 +1903,10 @@ async function health({ force = false } = {}) {
   const on = W.list.filter(w => w.enabled !== false).length;
   tgi.details.push(['Watch', W.list.length ? `${on} из ${W.list.length} активны` : 'нет наблюдений']);
   items.push(tgi);
+  // YouTube videos for Panda (optional tool)
+  const yt = await ytdlp();
+  items.push(yt.cmd ? { id: 'ytdlp', title: 'Видео YouTube', state: 'ok', summary: `yt-dlp ${yt.ver}`, details: [], actions: [], cmds: [] }
+    : { id: 'ytdlp', title: 'Видео YouTube', state: 'off', summary: 'не установлено (по желанию)', hint: 'Чтобы Panda разбирала стратегии из видео YouTube по ссылке, нужна бесплатная программа yt-dlp (официальный релиз с GitHub, ~15–35 МБ). Она скачивает только субтитры и описание, не видео.', details: [], actions: ['ytdlp.install'], cmds: [] });
 
   const rank = { err: 3, warn: 2, ok: 1, idle: 0, off: 0 };
   const worst = items.filter(i => i.id !== 'telegram').reduce((a, i) => rank[i.state] > rank[a] ? i.state : a, 'ok');
@@ -1985,6 +1991,109 @@ async function installGit() {
     return { ok: true, out: `Git Bash установлен: ${maskPII(path.join(GIT_DIR, 'bin', 'bash.exe'))}` };
   } catch (e) { console.log(`git install failed: ${e.message}`); return { ok: false, out: e.message }; }
   finally { try { fs.unlinkSync(tmp); } catch { /* temp */ } }
+}
+// ───────── YouTube → transcript for Panda, through yt-dlp (open-source; official release binary installed on demand) ─────────
+const YT_DIR = path.join(HOME, 'tools', 'yt-dlp'), YT_BIN = path.join(YT_DIR, IS_WIN ? 'yt-dlp.exe' : 'yt-dlp');
+const YT_URL = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${IS_WIN ? 'yt-dlp.exe' : IS_MAC ? 'yt-dlp_macos' : 'yt-dlp'}`;
+const YT = { cmd: null, ver: '', checked: 0 };
+function runSplit(cmd, args, timeout = 120000) { // like runCmd, but stdout and stderr apart (yt-dlp prints JSON on stdout, warnings on stderr)
+  return new Promise(resolve => {
+    let out = '', err = '', p, timer;
+    try { p = spawn(cmd, args, { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' } }); } catch (e) { return resolve({ code: -1, out: '', err: e.message }); }
+    timer = setTimeout(() => { try { p.kill(); } catch { /* gone */ } }, timeout);
+    p.stdout.setEncoding('utf8'); p.stderr.setEncoding('utf8');
+    p.stdout.on('data', c => { out += c; }); p.stderr.on('data', c => { err += c; });
+    p.on('error', e => { clearTimeout(timer); resolve({ code: -1, out, err: err + e.message }); });
+    p.on('close', code => { clearTimeout(timer); resolve({ code, out, err }); });
+  });
+}
+async function ytdlp(force) {
+  if (!force && YT.checked && Date.now() - YT.checked < 600000) return YT;
+  const cands = [];
+  if (fs.existsSync(YT_BIN)) cands.push([YT_BIN, []]);
+  cands.push([IS_WIN ? 'yt-dlp.exe' : 'yt-dlp', []]);
+  for (const [py, pa] of pythonCandidates()) cands.push([py, [...pa, '-m', 'yt_dlp']]);
+  YT.cmd = null; YT.ver = '';
+  for (const [c, a] of cands) {
+    const r = await runSplit(c, [...a, '--version'], 30000);
+    if (r.code === 0 && /^\d{4}\.\d/.test(r.out.trim())) { YT.cmd = [c, a]; YT.ver = r.out.trim().split('\n')[0]; break; }
+  }
+  YT.checked = Date.now(); return YT;
+}
+async function installYtdlp() {
+  try {
+    fs.mkdirSync(YT_DIR, { recursive: true });
+    const tmp = YT_BIN + '.part';
+    console.log(`yt-dlp: downloading ${YT_URL}`);
+    await download(YT_URL, tmp, 2e6);
+    if (!IS_WIN) fs.chmodSync(tmp, 0o755);
+    fs.renameSync(tmp, YT_BIN);
+    const y = await ytdlp(true);
+    if (!y.cmd) throw new Error('файл скачан, но не запускается');
+    console.log(`yt-dlp ${y.ver} ready`);
+    return { ok: true, out: `yt-dlp ${y.ver}` };
+  } catch (e) { console.log(`yt-dlp install failed: ${e.message}`); return { ok: false, out: e.message }; }
+}
+function ytId(u) {
+  const s = String(u || '').trim();
+  const m = s.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/) || s.match(/^([A-Za-z0-9_-]{11})$/);
+  return m ? m[1] : null;
+}
+const mmss = ms => { const t = Math.floor(ms / 1000), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, x = t % 60; return (h ? `${h}:${String(m).padStart(2, '0')}` : String(m)) + ':' + String(x).padStart(2, '0'); };
+// json3 captions → lines of ~20 s with a [m:ss] stamp
+function json3Text(j) {
+  const out = []; let cur = null;
+  for (const e of (j.events || [])) {
+    if (!e.segs) continue;
+    const txt = e.segs.map(s => s.utf8 || '').join('').replace(/\s+/g, ' ').trim(); if (!txt) continue;
+    const t = e.tStartMs || 0;
+    if (!cur || t - cur.t > 20000) { cur = { t, parts: [] }; out.push(cur); }
+    if (cur.parts[cur.parts.length - 1] !== txt) cur.parts.push(txt);
+  }
+  return out.map(l => `[${mmss(l.t)}] ${l.parts.join(' ')}`).join('\n');
+}
+async function ytFetch(url) {
+  const id = ytId(url); if (!id) throw new Error('Не похоже на ссылку YouTube');
+  const Y = await ytdlp(); if (!Y.cmd) { const e = new Error('Для видео нужен yt-dlp — он не установлен. Установите его в «Настройках» (карточка «Видео YouTube») или кнопкой в чате.'); e.code = 'NO_YTDLP'; throw e; }
+  const [cmd, pre] = Y.cmd, watch = `https://www.youtube.com/watch?v=${id}`;
+  const work = path.join(HOME, 'agent', 'work'), dir = path.join(os.tmpdir(), `ql-yt-${id}-${Date.now()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    let r = await runSplit(cmd, [...pre, '-J', '--skip-download', '--no-warnings', '--no-playlist', watch], 120000);
+    if (r.code !== 0 && cmd === YT_BIN) { await runSplit(cmd, ['-U'], 120000); r = await runSplit(cmd, [...pre, '-J', '--skip-download', '--no-warnings', '--no-playlist', watch], 120000); } // YouTube changed → update once
+    if (r.code !== 0) {
+      const er = r.err || '';
+      if (/not a bot|Sign in to confirm/i.test(er)) throw new Error('YouTube просит подтвердить, что вы не бот (так бывает с VPN, прокси или общего IP). Попробуйте без VPN или позже.');
+      if (/Private video|members-only|This video is unavailable|Video unavailable/i.test(er)) throw new Error('Видео недоступно: приватное, только для спонсоров или удалено.');
+      throw new Error(`yt-dlp не смог прочитать видео: ${maskPII(er.trim().split('\n').slice(-2).join(' ')).slice(0, 300)}`);
+    }
+    const meta = JSON.parse(r.out);
+    const lang = String(meta.language || '').toLowerCase(), base = lang.split('-')[0], subs = meta.subtitles || {}, auto = meta.automatic_captions || {};
+    // caption candidates, best first: author's subtitles in the video language → original auto captions → ru/en/uz
+    const ci = (o, k) => Object.keys(o).find(x => x.toLowerCase() === k.toLowerCase());
+    const starts = (o, b2) => Object.keys(o).filter(x => x !== 'live_chat' && x.toLowerCase().split('-')[0] === b2);
+    const cands = [];
+    const push = (kind, key) => { if (key && !cands.some(c => c.key === key && c.kind === kind)) cands.push({ kind, key }); };
+    for (const b2 of [base, 'ru', 'en', 'uz'].filter(Boolean)) for (const k of starts(subs, b2)) push('manual', k);
+    if (base) { push('auto', ci(auto, `${base}-orig`)); push('auto', ci(auto, base)); }
+    for (const b2 of ['ru', 'en', 'uz']) { push('auto', ci(auto, `${b2}-orig`)); push('auto', ci(auto, b2)); }
+    let transcript = '', kind = null, key = null;
+    for (const c of cands.slice(0, 4)) {
+      await runSplit(cmd, [...pre, '--skip-download', '--no-warnings', '--no-playlist', c.kind === 'manual' ? '--write-subs' : '--write-auto-subs', '--sub-langs', c.key, '--sub-format', 'json3', '-o', path.join(dir, 'v.%(ext)s'), watch], 180000);
+      const f = fs.readdirSync(dir).find(x => x.endsWith('.json3'));
+      if (f) { try { transcript = json3Text(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))); } catch { transcript = ''; } fs.rmSync(path.join(dir, f), { force: true }); }
+      if (transcript) { kind = c.kind; key = c.key; break; }
+    }
+    const chapters = (meta.chapters || []).map(c => `- [${mmss((c.start_time || 0) * 1000)}] ${c.title}`).join('\n');
+    const md = [`# ${meta.title || id}`, '', `- URL: ${watch}`, `- Канал: ${meta.channel || meta.uploader || '—'}`, `- Длительность: ${mmss((meta.duration || 0) * 1000)}`, `- Дата: ${meta.upload_date || '—'}`,
+      `- Язык: ${lang || '—'}; субтитры: ${key ? `${kind === 'manual' ? 'авторские' : 'автоматические'} (${key})` : 'нет'}`, '',
+      '## Описание', '', String(meta.description || '—').slice(0, 4000), '', chapters ? `## Главы\n\n${chapters}\n` : '', '## Расшифровка', '', transcript || '(субтитров нет — правила придётся брать из описания и скриншотов)'].join('\n');
+    const mdName = `video_${id}.md`; fs.writeFileSync(path.join(work, mdName), md, 'utf8');
+    let thumb = null;
+    try { if (meta.thumbnail && /^https:\/\/i\.ytimg\.com\//.test(meta.thumbnail)) { const tr = await fetch(meta.thumbnail, { signal: AbortSignal.timeout(15000) }); if (tr.ok) { thumb = `video_${id}.jpg`; fs.writeFileSync(path.join(work, thumb), Buffer.from(await tr.arrayBuffer())); } } } catch { /* optional */ }
+    return { id, url: watch, title: meta.title || id, channel: meta.channel || meta.uploader || '', duration: meta.duration || 0, lang, subs: key ? `${kind}:${key}` : null,
+      words: transcript ? transcript.split(/\s+/).length : 0, file: `work/${mdName}`, thumb: thumb ? `work/${thumb}` : null };
+  } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* temp */ } }
 }
 // Python for MT5: official python.org installer, per-user, silent, adds itself to PATH. MetaTrader5 has cp313/cp314 win_amd64 wheels.
 const PY_URL = 'https://www.python.org/ftp/python/3.13.16/python-3.13.16-amd64.exe';
@@ -2083,7 +2192,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
       return res.end(diagnosticsText(h));
     }
-    if (req.method === 'POST' && /^\/api\/(health\/claude-test|claude\/login|claude\/install|claude\/auth|mt5\/reconnect|mt5\/install|git\/install|python\/install)$/.test(url.pathname)) {
+    if (req.method === 'POST' && /^\/api\/(health\/claude-test|claude\/login|claude\/install|claude\/auth|mt5\/reconnect|mt5\/install|git\/install|python\/install|ytdlp\/install)$/.test(url.pathname)) {
       if (!localOrigin(req)) return sendJSON(res, 403, { error: 'forbidden origin' });
       const pb = await readBody(req).catch(() => ({}));
       if (url.pathname === '/api/claude/auth') {
@@ -2105,6 +2214,7 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/mt5/install') return sendJSON(res, 200, { ...(await installMT5Module()), health: await health() });
       if (url.pathname === '/api/git/install') return sendJSON(res, 200, { ...(await installGit()), health: await health() });
       if (url.pathname === '/api/python/install') return sendJSON(res, 200, { ...(await installPython()), health: await health() });
+      if (url.pathname === '/api/ytdlp/install') return sendJSON(res, 200, { ...(await installYtdlp()), health: await health() });
       await mt5Reconnect(); return sendJSON(res, 200, { health: await health() });
     }
     if (req.method === 'GET' && url.pathname === '/api/klines') {
@@ -2467,6 +2577,19 @@ const server = http.createServer(async (req, res) => {
         if (st.emit) st.emit({ type: 'repaint', job: job.id, report: job.report });
         return sendJSON(res, 200, { ok: true, summary: summarizeRepaint(job.report) });
       } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
+    }
+    // Panda: `node ql.mjs youtube <url>` — title, description, chapters and transcript of a YouTube video → work/video_<id>.md
+    if (req.method === 'POST' && url.pathname === '/api/agent/youtube') {
+      const b = await readBody(req); const st = liveFor(b.sid);
+      try {
+        if (st && st.emit) st.emit({ type: 'status', text: 'Читаю видео YouTube…' });
+        const v = await ytFetch(b.url);
+        if (st && st.emit) st.emit({ type: 'video', video: v });
+        return sendJSON(res, 200, { ok: true, summary: `VIDEO "${v.title}" by ${v.channel || '?'}, ${Math.round(v.duration / 60)} min, language ${v.lang || '?'}, subtitles ${v.subs || 'NONE'} (${v.words} words).\nRead ${v.file} (title, description, chapters, timestamped transcript)${v.thumb ? ` and look at the thumbnail ${v.thumb}` : ''}, then follow the "Strategy from a video" section of your instructions.` });
+      } catch (e) {
+        if (e.code === 'NO_YTDLP' && st && st.emit) st.emit({ type: 'ytdlp-missing' });
+        return sendJSON(res, 200, { ok: false, error: e.message + (e.code === 'NO_YTDLP' ? ' Tell the user: press «Установить yt-dlp» in the chat card (or Settings → «Видео YouTube»), then send the link again.' : '') });
+      }
     }
     // Panda: `node ql.mjs forward-start [file.pine]` / `node ql.mjs forward-status`
     if (req.method === 'POST' && url.pathname === '/api/agent/forward-start') {

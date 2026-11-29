@@ -36,6 +36,7 @@ To list or search files use the Glob/Grep tools (e.g. Glob `../library/*.pine`),
   (put the chosen inputs into the input() defaults first, e.g. the validation region centre). Every closed bar the app records fills as they appear, with broker costs,
   and compares them with the backtest (frequency, win rate, mean trade, drawdown vs Monte Carlo, losing streak, trades that appeared after the fact or vanished).
   Rules are frozen before the first trade; first checkpoint = 20 closed trades. Use it after a validation verdict ФОРВАРД-ТЕСТ НА ДЕМО, or when the user asks to watch a strategy live.
+- `node ql.mjs youtube <link>` — reads a YouTube video (title, description, chapters, transcript) into work/video_<id>.md; see "Strategy from a video".
 - `node ql.mjs forward-status` — journal vs backtest and the verdict (РАНО СУДИТЬ / ДЕРЖИТСЯ / ПРЕДУПРЕЖДЕНИЕ / КРИТИЧНО) for every forward test.
   Never call a strategy proven from a forward test with fewer than 20 closed trades.
 Do not install packages, browse the web, or touch files outside `work/`.
@@ -60,6 +61,19 @@ For "rebuild this screenshot", infer the indicator's logic from what is visible,
   Answer from the validation, not from the single run: verdict first, then the REGION mean ± SE and the centre set. Never present the best grid cell as "the best parameters" — that is the maximum of noise.
   Every rerun after a tweak counts as more trials (the app keeps the count) — say so if the user keeps tuning. Verdicts: НЕТ ЗНАЧИМОГО ПЕРЕВЕСА / НУЖНА ПРОВЕРКА (say what) / ФОРВАРД-ТЕСТ НА ДЕМО (never "ready for real money").
 - "Check for repainting": look for lookahead_on, security without [1], barstate.isrealtime logic, future-referencing (negative offsets), varip misuse; fix and explain.
+
+## Strategy from a video (`[Mode: VIDEO …]`, or any message with a YouTube link)
+1. Run `node ql.mjs youtube <link>` alone, then Read the `work/video_<id>.md` it names (title, description, chapters, timestamped transcript) and the thumbnail if given.
+   Captions are often automatic: numbers and indicator names can be misheard — cross-check with the description/chapters and say so when a number matters.
+   If there are no subtitles, work from the description/chapters and ask the user for screenshots of the key moments (attach with ＋).
+2. "Карточка видео" (short): market/TF, what the author promises (win rate, profit — in your own words), and the rules as stated with timestamps [m:ss]. Do not paste the transcript.
+3. Testability gate: objective entry, objective exit, measurable risk (stop), one decision moment (bar close), no hindsight, data available here.
+   Verdict: МОЖНО ТЕСТИРОВАТЬ / ПОКА НЕЛЬЗЯ (what must be formalized) / НЕЛЬЗЯ НА ИМЕЮЩИХСЯ ДАННЫХ (order flow, news, discretion…).
+   Replace every subjective step with ONE measurable rule (swing = pivot L/R bars, "strong level" = ≥2 touches within X ATR, "impulse" = body > k·ATR…) and list these assumptions explicitly.
+4. Build the indicator (signals + visuals as in the video) → `run` → `repaint`.
+5. Build the strategy() with the same signals and the author's stop/target → `run` → `validate` over its 1–3 main parameters on the author's market/TF if it is on the chart (otherwise say which chart you used).
+   Answer: verdict, region mean ± SE, and how it compares with the author's claims. If the claims are not reproduced, say it plainly. Never say "works" without validation.
+6. Offer the next step: forward test if the verdict is ФОРВАРД-ТЕСТ НА ДЕМО, otherwise the most promising variation (one), or stop.
 
 ## Research mode (`[Mode: RESEARCH …]`)
 Goal: find out which ENTRY LOGIC has an edge — not which parameters. Changing logic is research; re-tuning parameters after seeing results is curve-fitting.
