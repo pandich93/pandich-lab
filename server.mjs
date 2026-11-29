@@ -7,9 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { PineTS, Indicator, BaseProvider } from 'pinets';
-import { buildReport, tradeCost, pnlScale } from './validate.mjs';
+import { buildReport, tradeCost, pnlScale, metrics as valMetrics } from './validate.mjs';
 import { baseline as fwBaseline, compare as fwCompare, summarizeForward, RULES as FW_RULES } from './forward.mjs';
 import { makeRepaintTracker, lintRepaint, summarizeRepaint } from './repaint.mjs';
+import { archiveInstrument, archiveBars } from './history.mjs';
 import { createRequire } from 'node:module';
 const PCore = createRequire(import.meta.url)('./public/profile-core.js'); // Market Profile (shared with the chart)
 
@@ -292,6 +293,7 @@ async function fetchMT5(symbol, interval, count) {
     console.log(`MT5: ${symbol} → ${real}`);
     r = await mt5Call('rates', { symbol: real, tf: interval, count });
   }
+  if (r.maxbars) MT5.maxbars = r.maxbars; // terminal's Tools → Options → Charts → Max bars in chart
   const off = MT5.offset, stepMs = INTERVALS[interval] * 1000, out = new Array(r.t.length);
   for (let i = 0; i < r.t.length; i++) {
     const openTime = (r.t[i] - off) * 1000;
@@ -686,7 +688,7 @@ async function alertsTick() {
 setInterval(alertsTick, 3000);
 
 // ───────────────────────── STRATEGY VALIDATION (grid → region → deflated Sharpe → walk-forward → Monte Carlo → verdict) ─────────────────────────
-const VAL_MAX_CELLS = 400, VAL_MAX_BARS = 20000, VAL_TRIALS_FILE = path.join(DATA_DIR, 'validate_trials.json');
+const VAL_MAX_CELLS = 400, VAL_MAX_BARS = 50000, VAL_TRIALS_FILE = path.join(DATA_DIR, 'validate_trials.json');
 const VJOBS = new Map(); let vjobSeq = 0;
 const loadTrials = () => { try { return JSON.parse(fs.readFileSync(VAL_TRIALS_FILE, 'utf8')); } catch { return {}; } };
 const pineTitle = code => (String(code).match(/^\s*strategy\s*\(\s*(?:title\s*=\s*)?["']([^"']+)["']/m) || [])[1] || '';
@@ -724,9 +726,14 @@ async function runValidation(job, spec) {
   const code = String(spec.code || '');
   if (!/^\s*strategy\s*\(/m.test(code)) throw new Error('Проверка работает со strategy(): в скрипте нет strategy(…). Попросите Panda переделать индикатор в стратегию.');
   const wantBars = Math.max(300, Math.min(VAL_MAX_BARS, Number(spec.bars) || 5000));
-  const bars = await getBars(symbol, interval, wantBars, true, VAL_MAX_BARS);
+  let bars = await getBars(symbol, interval, wantBars, true, VAL_MAX_BARS).catch(e => { if (spec.deep === false || !archiveInstrument(symbol)) throw e; return []; });
+  // the broker keeps only weeks of intraday history → years from the public quote archive (forex, metals, indices)
+  if ((bars.src || sourceFor(symbol)) !== 'binance' && bars.length < wantBars * 0.9 && spec.deep !== false) {
+    try { const deep = await deepBars(symbol, interval, wantBars, bars, spec.onStatus); if (deep) bars = deep; }
+    catch (e) { console.log(`history: ${e.message}`); spec.deepError = e.message; }
+  }
   const src = bars.src || sourceFor(symbol);
-  if (bars.length < 300) throw new Error(`Мало истории: ${bars.length} баров`);
+  if (bars.length < 300) throw new Error(`Мало истории: ${bars.length} баров${spec.deepError ? ` (архив котировок: ${spec.deepError})` : ''}`);
   const cells = [], base = spec.baseInputs && typeof spec.baseInputs === 'object' ? spec.baseInputs : {};
   const dims = spec.axes.map(a => a.values.length);
   let capital = 0, title = '';
@@ -763,13 +770,128 @@ async function runValidation(job, spec) {
   const before = rs ? rs.trials + Math.max(0, trialsOf(all, key) - (rs.byTitle[key] || 0)) : trialsOf(all, key);
   const report = buildReport({ axes: spec.axes, cells, costs, trialsBefore: before, minTrades: 10,
     bars: { from: Math.floor(bars[0].openTime / 1000), to: Math.floor(bars[bars.length - 1].closeTime / 1000), days, ann: annFor(src), capital: capital || 10000, count: bars.length } });
-  report.meta = { title: title || pineTitle(code), symbol, interval, src, broker: src === 'mt5' ? (MT5.info?.server || '') : src, baseInputs: base, prevTrials: before, barsRequested: wantBars, ms: Date.now() - job.startedAt, at: new Date().toISOString() };
+  report.meta = { title: title || pineTitle(code), symbol, interval, src, dataNote: bars.note || '', broker: src === 'mt5' ? (MT5.info?.server || '') : src === 'archive' ? 'архив Dukascopy' : src, baseInputs: base, prevTrials: before, barsRequested: wantBars, ms: Date.now() - job.startedAt, at: new Date().toISOString() };
   prev.trials += job.total; prev.runs = [...(prev.runs || []), { at: report.meta.at, symbol, interval, cells: job.total, verdict: report.verdict.code }].slice(-50);
   all[key] = prev; try { fs.writeFileSync(VAL_TRIALS_FILE, JSON.stringify(all, null, 1)); } catch { /* read-only — counter stays in memory for this run */ }
   job.report = report;
   if (rs && spec.idea) rsRecord(rs, rsSafe(spec.idea), { ...job, report }, key);
   job.state = 'done'; job.onProgress && job.onProgress(job);
 }
+// ───────── LONG HISTORY: forex / metals / indices from the public quote archive when the broker keeps too little ─────────
+const HIST_DIR = path.join(DATA_DIR, 'history');
+const HJOBS = new Map();
+// brokerBars: what MT5 gave (for the price-scale check and the broker's median spread); returns null when the archive can't do better
+async function deepBars(symbol, interval, want, brokerBars, onStatus, budgetMs = 240000) {
+  const real = (MT5.symbols.get(String(symbol).toUpperCase()) || {}).name || symbol, ai = archiveInstrument(real);
+  if (!ai) return null;
+  const have = brokerBars ? brokerBars.length : 0;
+  const ref = have ? brokerBars[have - 1].close : NaN;
+  const bars = await archiveBars({ ...ai, tfSec: INTERVALS[interval] || 60, want, cacheDir: HIST_DIR, ref, budgetMs,
+    onProgress: (d, t) => onStatus && (d % 5 === 0 || d === t) && onStatus(`Загружаю длинную историю ${ai.inst} из архива котировок: ${d}/${t}…`) });
+  if (bars.length <= have || bars.length < 300) return null;
+  const med = have ? medianOf(brokerBars.filter(b => b.spread > 0).map(b => b.spread)) : NaN;
+  if (Number.isFinite(med)) for (const b of bars) b.spread = med;
+  bars.src = 'archive';
+  bars.note = `котировки: архив Dukascopy (${ai.inst}, bid), ${Number.isFinite(med) ? 'спред — медиана брокера' : 'спред — оценка'}; у брокера было ${have} баров`;
+  console.log(`history: ${symbol} ${interval} → archive ${ai.inst}, ${bars.length} bars (broker ${have})`);
+  return bars;
+}
+
+// ───────── PORTABILITY: the same frozen script on other markets / timeframes ─────────
+// No parameter is tuned here: every row is an out-of-sample run of the parameters chosen elsewhere ("works on all markets" — does it?).
+const XJOBS = new Map(); let xjobSeq = 0;
+const XC_MARKETS = ['EURUSD', 'XAUUSD', 'NAS100', 'BTCUSDT'], XC_TFS = ['5m', '15m', '1h'], XC_MAX = 16;
+async function resolveMarket(q) {
+  const s = String(q || '').toUpperCase().trim(); if (!s) return null;
+  if (CFG.mock) return { symbol: s, src: 'mock' };
+  if (MT5.ready && MT5.symbols.has(s)) return { symbol: s, src: 'mt5' };
+  if (CRYPTO_RE.test(s)) return { symbol: s, src: 'binance' };
+  if (!MT5.ready && !(await startMT5())) return archiveInstrument(s) ? { symbol: s, src: 'archive' } : null;
+  const found = await mt5Find(s, 30); if (!found.length) return archiveInstrument(s) ? { symbol: s, src: 'archive' } : null;
+  const terms = symTerms(s);
+  const score = f => {
+    const fn = symNorm(f.name); let best = 99;
+    terms.forEach((t, i) => {
+      if (fn === t) best = Math.min(best, i * 10);
+      else if (t.length >= 3 && (fn.startsWith(t) || fn.endsWith(t)) && fn.length - t.length <= 4) best = Math.min(best, i * 10 + 1 + fn.length - t.length);
+    });
+    return best;
+  };
+  const pick = found.map(f => ({ f, sc: score(f) })).filter(x => x.sc < 99).sort((a, b) => a.sc - b.sc)[0];
+  if (!pick) return archiveInstrument(s) ? { symbol: s, src: 'archive' } : null;
+  const real = pick.f.name, key = real.toUpperCase();
+  if (!MT5.symbols.has(key)) MT5.symbols.set(key, { name: real, desc: pick.f.desc, digits: pick.f.digits, path: pick.f.path || '' });
+  return { symbol: key, src: 'mt5', name: real };
+}
+function startCrosscheck(spec, onProgress) {
+  const code = String(spec.code || '');
+  if (!/^\s*strategy\s*\(/m.test(code)) throw new Error('Проверка переносимости работает со strategy(): в скрипте нет strategy(…)');
+  const markets = [...new Set((Array.isArray(spec.markets) && spec.markets.length ? spec.markets : XC_MARKETS).map(x => String(x).toUpperCase().trim()).filter(Boolean))].slice(0, 8);
+  const tfs = [...new Set((Array.isArray(spec.tfs) && spec.tfs.length ? spec.tfs : XC_TFS).map(normTf).filter(Boolean))].slice(0, 4);
+  if (!markets.length || !tfs.length) throw new Error('Нет рынков или таймфреймов');
+  if (markets.length * tfs.length > XC_MAX) throw new Error(`Слишком много комбинаций: ${markets.length * tfs.length} (максимум ${XC_MAX})`);
+  const id = 'x' + (++xjobSeq) + Date.now().toString(36);
+  const job = { id, state: 'running', done: 0, total: markets.length * tfs.length, rows: [], error: null, report: null, onProgress, startedAt: Date.now() };
+  XJOBS.set(id, job); for (const k of [...XJOBS.keys()].slice(0, -6)) XJOBS.delete(k);
+  const inputs = spec.inputs && typeof spec.inputs === 'object' ? spec.inputs : {};
+  runCrosscheck(job, { code, inputs, markets, tfs, bars: spec.bars, onStatus: spec.onStatus }).catch(e => { job.state = 'error'; job.error = e.message || String(e); job.onProgress && job.onProgress(job); });
+  return job;
+}
+async function runCrosscheck(job, sp) {
+  const want = Math.max(1000, Math.min(VAL_MAX_BARS, Number(sp.bars) || VAL_MAX_BARS));
+  let title = '';
+  for (const m of sp.markets) {
+    const r = await resolveMarket(m).catch(() => null);
+    for (const tf of sp.tfs) {
+      const row = { market: m, symbol: r ? (r.name || r.symbol) : null, interval: tf, src: r ? r.src : null };
+      try {
+        if (!r) throw new Error('нет у брокера (и это не крипта с Binance)');
+        let bars = r.src === 'archive' ? [] : closedBars(await getBars(r.symbol, tf, want, true, VAL_MAX_BARS), tf);
+        if (r.src !== 'binance' && r.src !== 'mock' && bars.length < want * 0.9) {
+          try { const deep = await deepBars(r.symbol, tf, want, bars, sp.onStatus); if (deep) { bars = deep; row.src = 'archive'; row.note = deep.note; } }
+          catch (e) { row.deepError = e.message; }
+        }
+        if (bars.length < 300) throw new Error(`мало истории: ${bars.length} баров${row.deepError ? ` (архив: ${row.deepError})` : ''}`);
+        const res = await runPine({ code: sp.code, symbol: r.symbol, interval: tf, inputs: sp.inputs, barsIn: bars });
+        if (!res.strategy) throw new Error('скрипт не вернул сделок strategy()');
+        title = title || res.title;
+        const src = bars.src || sourceFor(r.symbol), costs = withSpreadAt(fwCosts(bars, src, null), bars);
+        const raw = res.strategy.closedtrades.filter(t => t.exit_time).map(toVT), k = pnlScale(raw);
+        const trades = raw.map(t => ({ ...t, net: t.profit - tradeCost(t, costs, k) })).sort((a, b) => a.xt - b.xt);
+        const from = Math.floor(bars[0].openTime / 1000), to = Math.floor(bars[bars.length - 1].closeTime / 1000) + 1;
+        const days = [...new Set(bars.map(b => Math.floor(b.openTime / 86400000)))];
+        const cap = res.strategy.initial_capital || 10000;
+        const M = valMetrics(trades, from, to, { days, ann: annFor(src), capital: cap });
+        const gp = raw.filter(t => t.profit > 0).reduce((a, t) => a + t.profit, 0), gl = -raw.filter(t => t.profit < 0).reduce((a, t) => a + t.profit, 0);
+        Object.assign(row, { bars: bars.length, from, to, years: M.years, n: M.n, win: M.win, pf: M.pf, pfGross: gl > 0 ? gp / gl : null, netPct: M.net / cap * 100, ddPct: M.ddPct, sharpe: M.sharpe, se: M.se, costs: costs.source });
+        // per-trade t (daily-Sharpe SE is huge on a few months of bars and would call PF 0.4 "around zero")
+        const nets = trades.map(t => t.net), mu = nets.reduce((a, x) => a + x, 0) / (nets.length || 1);
+        const sdv = Math.sqrt(nets.reduce((a, x) => a + (x - mu) ** 2, 0) / Math.max(1, nets.length - 1));
+        row.t = nets.length > 1 && sdv > 0 ? mu / sdv * Math.sqrt(nets.length) : null;
+        row.status = M.n < 30 ? 'few' : row.t > 1 ? 'plus' : row.t < -1 ? 'minus' : 'zero';
+      } catch (e) { row.error = String(e.message || e).slice(0, 200); row.status = 'error'; }
+      job.rows.push(row); job.done++; job.onProgress && job.onProgress(job);
+    }
+  }
+  const ok = job.rows.filter(r => ['plus', 'zero', 'minus'].includes(r.status)), plus = ok.filter(r => r.status === 'plus').length, minus = ok.filter(r => r.status === 'minus').length;
+  const verdict = !ok.length ? { code: 'na', title: 'НЕ ОЦЕНИВАЕТСЯ', text: 'Ни на одном рынке не набралось 30 сделок или не нашлось данных.' }
+    : plus >= Math.ceil(ok.length * 0.6) && !minus ? { code: 'yes', title: 'ПЕРЕНОСИТСЯ', text: `В плюсе ${plus} из ${ok.length} рынков/ТФ с теми же параметрами.` }
+    : !plus ? { code: 'no', title: 'НЕ ПЕРЕНОСИТСЯ', text: `Ни один из ${ok.length} рынков/ТФ не в плюсе с теми же параметрами${minus ? ` (в минусе ${minus})` : ''}.` }
+    : { code: 'mixed', title: 'РАБОТАЕТ НЕ ВЕЗДЕ', text: `В плюсе ${plus} из ${ok.length}, в минусе ${minus}. Похоже на особенность отдельных рынков, а не на общий принцип.` };
+  job.report = { title: title || pineTitle(sp.code), inputs: sp.inputs, rows: job.rows, verdict, at: Date.now() };
+  job.state = 'done'; job.onProgress && job.onProgress(job);
+}
+const fmtN = (x, d = 2) => (x === null || x === undefined || !Number.isFinite(+x)) ? '—' : (+x).toFixed(d);
+function summarizeCrosscheck(rep) {
+  const L = [`PORTABILITY "${rep.title}" — frozen inputs ${JSON.stringify(rep.inputs || {})}, broker costs, no tuning (out-of-sample on every row).`, `VERDICT: ${rep.verdict.title} — ${rep.verdict.text}`];
+  for (const r of rep.rows) {
+    if (r.error) { L.push(`${r.market} ${r.interval}: ${r.error}`); continue; }
+    L.push(`${r.market}${r.symbol && r.symbol.toUpperCase() !== r.market ? ` (${r.symbol})` : ''} ${r.interval} [${r.src === 'archive' ? 'quote archive' : r.src}]: ${r.bars} bars ≈ ${fmtN(r.years, 1)} y, trades ${r.n}, win ${fmtN(r.win * 100, 0)}%, PF ${fmtN(r.pf)} (before costs ${fmtN(r.pfGross)}), net ${fmtN(r.netPct, 1)}%, t ${fmtN(r.t)}, Sharpe ${fmtN(r.sharpe)} ± ${fmtN(r.se)} → ${r.status}`);
+  }
+  L.push('Status by the per-trade t of net results: plus = t > 1, minus = t < −1, zero = in between, few = < 30 trades. Rows are evidence for/against "works on all markets", not a tuning target.');
+  return L.join('\n');
+}
+
 // ───────── REPAINT CHECK: whole history vs bar-by-bar prefixes of the same closed bars ─────────
 const RP_MAX_CHECK = 500, RP_MAX_HIST = 5000;
 const RJOBS = new Map(); let rjobSeq = 0;
@@ -964,7 +1086,8 @@ const jobView = j => ({ id: j.id, state: j.state, done: j.done, total: j.total, 
 function summarizeValidation(rep) {
   const f = (x, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : '—'), L = [];
   L.push(`VERDICT: ${rep.verdict.title}`);
-  L.push(`data: ${rep.meta.symbol} ${rep.meta.interval}, ${rep.bars.count} bars${rep.meta.barsRequested && rep.bars.count < rep.meta.barsRequested * 0.98 ? ` (requested ${rep.meta.barsRequested} — the data source has no more history${rep.meta.src === 'mt5' ? '; MT5 also limits it by Tools → Options → Charts → Max bars in chart' : ''})` : ''} ${new Date(rep.bars.from * 1000).toISOString().slice(0, 10)}…${new Date(rep.bars.to * 1000).toISOString().slice(0, 10)}; costs: ${rep.costs.source}, spread ${f(rep.costs.spread, 4)}, slip ${f(rep.costs.slip, 4)}/side, comm ${f(rep.costs.commPct, 3)}%/side`);
+  L.push(`data: ${rep.meta.symbol} ${rep.meta.interval}, ${rep.bars.count} bars${rep.meta.barsRequested && rep.bars.count < rep.meta.barsRequested * 0.98 ? ` (requested ${rep.meta.barsRequested} — the data source has no more history${rep.meta.src === 'mt5' ? `; MT5 also limits it by Tools → Options → Charts → Max bars in chart${MT5.maxbars ? ` (now ${MT5.maxbars})` : ''}` : ''})` : ''} ${new Date(rep.bars.from * 1000).toISOString().slice(0, 10)}…${new Date(rep.bars.to * 1000).toISOString().slice(0, 10)}; costs: ${rep.costs.source}, spread ${f(rep.costs.spread, 4)}, slip ${f(rep.costs.slip, 4)}/side, comm ${f(rep.costs.commPct, 3)}%/side`);
+  if (rep.meta.dataNote) L.push(`data source: ${rep.meta.dataNote} (the chart itself shows the broker's quotes)`);
   L.push(`grid: ${rep.grid.axes.map(a => `${a.label}=[${a.values.join(',')}]`).join(' × ')} = ${rep.grid.total} runs; trials counted for deflation: ${rep.trials} (incl. ${rep.meta.prevTrials} earlier runs of this strategy on any symbol/timeframe)`);
   if (rep.region) {
     const R = rep.region, C = rep.center;
@@ -1333,6 +1456,10 @@ function jrRecorder(b) {
       try { fs.writeFileSync(path.join(JREP_DIR, `${job}.json`), JSON.stringify(ev.report)); } catch { /* disk */ }
       const R = ev.report.region;
       j.events.push({ t, k: 'validation', job, title: ev.report.meta && ev.report.meta.title, verdict: ev.report.verdict, region: R ? { mean: R.mean, se: R.se, size: R.size, center: R.center } : null, dsr: ev.report.dsr ? ev.report.dsr.deflated : null, wf: ev.report.wf ? ev.report.wf.oosSharpe : null });
+    } else if (ev.type === 'video' && ev.video) {
+      const v = ev.video; j.events.push({ t, k: 'video', id: v.id, title: v.title, channel: v.channel, url: v.url, duration: v.duration, subs: v.subs || null });
+    } else if (ev.type === 'crosscheck' && ev.report) {
+      j.events.push({ t, k: 'crosscheck', title: ev.report.title, verdict: ev.report.verdict, rows: ev.report.rows.map(r => ({ market: r.market, symbol: r.symbol, interval: r.interval, n: r.n, win: r.win, pf: r.pf, netPct: r.netPct, status: r.status, error: r.error })) });
     } else if (ev.type === 'research' && ev.research) {
       const last = j.events.findLast ? j.events.findLast(e => e.k === 'research' && e.id === ev.research.id) : null;
       if (last) last.t = t; else j.events.push({ t, k: 'research', id: ev.research.id, goal: ev.research.goal });
@@ -1342,6 +1469,24 @@ function jrRecorder(b) {
   };
   rec.finish = () => { const st = live.get(id); if (st && st.ccSession && j.ccSession !== st.ccSession) { j.ccSession = st.ccSession; dirty = true; } flush(); };
   return rec;
+}
+// videos checked in chats: the last video of each chat + the verdicts that followed it
+function videoList() {
+  let files = []; try { files = fs.readdirSync(JOURNAL_DIR).filter(f => f.endsWith('.json')); } catch { /* none */ }
+  const out = [];
+  for (const f of files) {
+    let j; try { j = JSON.parse(fs.readFileSync(path.join(JOURNAL_DIR, f), 'utf8')); } catch { continue; }
+    const ev = j.events || [];
+    for (let i = 0; i < ev.length; i++) {
+      if (ev[i].k !== 'video') continue;
+      const nextV = ev.findIndex((e, k) => k > i && e.k === 'video'), end = nextV < 0 ? ev.length : nextV, after = ev.slice(i + 1, end);
+      const val = after.filter(e => e.k === 'validation').pop(), xc = after.filter(e => e.k === 'crosscheck').pop();
+      out.push({ chat: j.id, at: ev[i].t, ...ev[i], k: undefined,
+        validation: val ? { verdict: val.verdict, title: val.title, region: val.region, dsr: val.dsr, wf: val.wf, job: val.job } : null,
+        crosscheck: xc ? { verdict: xc.verdict, rows: xc.rows } : null });
+    }
+  }
+  return out.sort((a, b) => b.at - a.at).slice(0, 200);
 }
 function jrList() {
   let files = []; try { files = fs.readdirSync(JOURNAL_DIR).filter(f => f.endsWith('.json')); } catch { /* none */ }
@@ -2120,9 +2265,55 @@ async function ytFetch(url) {
     let thumb = null;
     try { if (meta.thumbnail && /^https:\/\/i\.ytimg\.com\//.test(meta.thumbnail)) { const tr = await fetch(meta.thumbnail, { signal: AbortSignal.timeout(15000) }); if (tr.ok) { thumb = `video_${id}.jpg`; fs.writeFileSync(path.join(work, thumb), Buffer.from(await tr.arrayBuffer())); } } } catch { /* optional */ }
     return { id, url: watch, title: meta.title || id, channel: meta.channel || meta.uploader || '', duration: meta.duration || 0, lang, subs: key ? `${kind}:${key}` : null,
-      words: transcript ? transcript.split(/\s+/).length : 0, file: `work/${mdName}`, thumb: thumb ? `work/${thumb}` : null };
+      words: transcript ? transcript.split(/\s+/).length : 0, file: `work/${mdName}`, thumb: thumb ? `work/${thumb}` : null,
+      chapterStarts: (meta.chapters || []).map(c => +c.start_time || 0).filter(Number.isFinite), transcript };
   } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* temp */ } }
 }
+// ───────── watching the video: download it (video stream only, no ffmpeg needed) and let the Lab window pick key frames ─────────
+// The page decodes the file in a hidden <video>, scans it for visual changes and posts JPEG frames back; Panda then Reads them.
+const VFRAMES = new Map(); // token → job
+const parseTranscript = txt => String(txt || '').split('\n').map(l => { const m = l.match(/^\[(?:(\d+):)?(\d+):(\d{2})\]\s*(.*)$/); return m ? { t: (+(m[1] || 0)) * 3600 + (+m[2]) * 60 + (+m[3]), text: m[4] } : null; }).filter(Boolean);
+async function ytFrames(st, v) {
+  if (!st || !st.emit) return { ok: false, why: 'нет открытого окна Lab, которое может посмотреть видео' };
+  const Y = await ytdlp(); if (!Y.cmd) return { ok: false, why: 'нет yt-dlp' };
+  const [cmd, pre] = Y.cmd;
+  const dir = path.join(os.tmpdir(), `ql-ytv-${v.id}-${Date.now()}`); fs.mkdirSync(dir, { recursive: true });
+  try {
+    // both sides ≤ 1280 → 1280×720 for normal videos and 720×1280 for vertical shorts (charts stay readable); long videos smaller
+    const m = v.duration > 2400 ? 854 : 1280, lim = `[width<=${m}][height<=${m}]`;
+    const fmt = `bv*${lim}[vcodec^=avc1]/bv*${lim}[vcodec^=vp9]/bv*${lim}[vcodec^=vp09]/bv*${lim}/b${lim}/b`;
+    st.emit({ type: 'status', text: 'Скачиваю видео, чтобы посмотреть кадры…' });
+    const r = await runSplit(cmd, [...pre, '-f', fmt, '--no-playlist', '--no-warnings', '--no-part', '-o', path.join(dir, 'v.%(ext)s'), v.url], 900000);
+    const f = fs.readdirSync(dir).find(x => /^v\.(mp4|webm|mkv|mov|m4v)$/i.test(x));
+    if (!f) return { ok: false, why: `не удалось скачать видео: ${maskPII(String(r.err || '').trim().split('\n').slice(-1)[0] || 'нет файла').slice(0, 200)}` };
+    return await framesFromFile(st, v, path.join(dir, f));
+  } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* temp */ } }
+}
+async function framesFromFile(st, v, file) {
+  const token = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const job = { token, id: v.id, file, frames: [], error: null, done: null };
+  const finished = new Promise(res => { job.done = res; });
+  VFRAMES.set(token, job);
+  try {
+    const max = v.duration <= 90 ? 16 : 20;
+    st.emit({ type: 'video-frames', token, url: `/api/video/file/${token}`, duration: v.duration, chapters: v.chapterStarts || [], max });
+    const ok = await Promise.race([finished.then(() => true), new Promise(r => setTimeout(() => r(false), 300000))]);
+    if (!job.frames.length) return { ok: false, why: job.error || (ok ? 'окно Lab не смогло прочитать видео' : 'окно Lab не прислало кадры за 5 минут (закрыто?)') };
+    const work = path.join(HOME, 'agent', 'work'), lines = parseTranscript(v.transcript);
+    for (const old of fs.readdirSync(work).filter(x => x.startsWith(`video_${v.id}_f`))) { try { fs.unlinkSync(path.join(work, old)); } catch { /* ignore */ } }
+    const frames = job.frames.sort((a, b) => a.t - b.t).slice(0, 24).map((fr, i) => {
+      const name = `video_${v.id}_f${String(i + 1).padStart(2, '0')}_${mmss(fr.t * 1000).replace(':', 'm')}s.jpg`;
+      fs.writeFileSync(path.join(work, name), fr.buf);
+      const near = lines.filter(l => l.t <= fr.t + 2).slice(-1)[0];
+      return { t: fr.t, file: `work/${name}`, said: near ? near.text.slice(0, 160) : '' };
+    });
+    const md = ['', `## Кадры (${frames.length}) — ключевые моменты, выбраны по смене картинки и главам`, '',
+      ...frames.map(fr => `- [${mmss(fr.t * 1000)}] ${fr.file}${fr.said ? ` — рядом звучит: «${fr.said}»` : ''}`), ''].join('\n');
+    fs.appendFileSync(path.join(work, `video_${v.id}.md`), md, 'utf8');
+    return { ok: true, frames };
+  } finally { VFRAMES.delete(token); }
+}
+
 // Python for MT5: official python.org installer, per-user, silent, adds itself to PATH. MetaTrader5 has cp313/cp314 win_amd64 wheels.
 const PY_URL = 'https://www.python.org/ftp/python/3.13.16/python-3.13.16-amd64.exe';
 async function installPython() {
@@ -2293,6 +2484,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (req.method === 'GET' && url.pathname === '/api/journal') return sendJSON(res, 200, { ok: true, list: jrList() });
+    if (req.method === 'GET' && url.pathname === '/api/videos') return sendJSON(res, 200, { ok: true, list: videoList() });
     if (req.method === 'GET' && url.pathname === '/api/journal/search') {
       const q = String(url.searchParams.get('q') || '').toLowerCase().trim(); if (q.length < 2) return sendJSON(res, 200, { ok: true, hits: [] });
       const hits = [];
@@ -2551,6 +2743,68 @@ const server = http.createServer(async (req, res) => {
       }
     }
     // Panda: `node ql.mjs validate --file spec.json` — honest grid validation of a strategy on the chat's chart
+    if (req.method === 'POST' && url.pathname === '/api/agent/history') {
+      const b = await readBody(req); const st = liveFor(b.sid);
+      const symbol = String(b.symbol || (st && st.chart && st.chart.symbol) || '').toUpperCase(), interval = normTf(b.interval || (st && st.chart && st.chart.interval));
+      const want = Math.max(1000, Math.min(VAL_MAX_BARS, Number(b.bars) || VAL_MAX_BARS));
+      if (!symbol || !interval) return sendJSON(res, 200, { ok: false, error: 'usage: history <SYMBOL> <tf> [bars]' });
+      if (!archiveInstrument((MT5.symbols.get(symbol) || {}).name || symbol)) return sendJSON(res, 200, { ok: false, error: `${symbol}: not in the quote archive (it covers forex majors/crosses, XAUUSD, XAGUSD, US/EU/JP indices, oil). Crypto already has long Binance history.` });
+      const key = `${symbol}|${interval}|${want}`;
+      let h = HJOBS.get(key);
+      if (!h || h.state !== 'running') {
+        h = { state: 'running', status: '', result: null, error: null };
+        HJOBS.set(key, h);
+        (async () => {
+          let broker = []; try { broker = sourceFor(symbol) === 'mt5' ? await getBars(symbol, interval, want, true, VAL_MAX_BARS) : []; } catch { /* no MT5 → archive only */ }
+          const deep = await deepBars(symbol, interval, want, broker, t => { h.status = t; if (st && st.emit) st.emit({ type: 'status', text: t }); }, 900000);
+          const d = x => new Date(x).toISOString().slice(0, 10);
+          h.result = `${symbol} ${interval}: broker ${broker.length} bars${broker.length ? ` (${d(broker[0].openTime)}…${d(broker[broker.length - 1].openTime)})` : ''}; `
+            + (deep ? `quote archive ${deep.length} bars (${d(deep[0].openTime)}…${d(deep[deep.length - 1].openTime)}) — cached; validate/crosscheck on this symbol/TF now use it automatically (the chart keeps the broker's quotes).` : 'the archive has no more history than the broker.');
+          h.state = 'done';
+        })().catch(e => { h.state = 'error'; h.error = e.message; });
+      }
+      const t0 = Date.now();
+      while (h.state === 'running' && Date.now() - t0 < 100000) await new Promise(r => setTimeout(r, 500));
+      if (h.state === 'running') return sendJSON(res, 200, { ok: true, summary: `STILL DOWNLOADING: ${h.status || '…'} Run the same history command again — downloaded files are cached.` });
+      if (h.state === 'error') return sendJSON(res, 200, { ok: false, error: h.error });
+      return sendJSON(res, 200, { ok: true, summary: h.result });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/agent/crosscheck') {
+      const b = await readBody(req); const st = liveFor(b.sid);
+      if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
+      const sp = b.spec || {};
+      const code = String(sp.code || (st.lastGood && st.lastGood.code) || '');
+      try {
+        let meta = [];
+        try { meta = new Indicator(code).getInputsMeta(); } catch (e) { throw new Error(`compile: ${e.message}`); }
+        // inputs may be named by title or variable name (e.g. the validation's region centre)
+        const inputs = {};
+        for (const [k, v] of Object.entries(sp.inputs || {})) {
+          const m = meta.find(x => x.varId === k || x.title === k || x.name === k);
+          if (!m) throw new Error(`no input "${k}". Inputs: ${meta.map(x => `${x.title || x.name} (${x.varId}, ${x.type})`).join('; ')}`);
+          inputs[m.varId || m.id || m.title] = v;
+        }
+        const job = startCrosscheck({ code, inputs, markets: sp.markets, tfs: sp.tfs, bars: sp.bars, onStatus: t => st.emit && st.emit({ type: 'status', text: t }) },
+          j => { if (st.emit && j.state === 'running') st.emit({ type: 'status', text: `Проверяю на других рынках: ${j.done}/${j.total}…` }); });
+        if (st.emit) st.emit({ type: 'status', text: `Проверяю на других рынках: 0/${job.total}…` });
+        const t0 = Date.now();
+        while (job.state === 'running' && Date.now() - t0 < 100000) await new Promise(r => setTimeout(r, 400));
+        if (job.state === 'running') return sendJSON(res, 200, { ok: true, summary: `STILL RUNNING (${job.done}/${job.total}). Call: node ql.mjs crosscheck-status ${job.id}` });
+        if (job.state !== 'done') return sendJSON(res, 200, { ok: false, error: job.error || job.state });
+        if (st.emit) st.emit({ type: 'crosscheck', report: job.report });
+        return sendJSON(res, 200, { ok: true, summary: summarizeCrosscheck(job.report) });
+      } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/agent/crosscheck-status') {
+      const b = await readBody(req); const st = liveFor(b.sid);
+      const job = XJOBS.get(String(b.id || '')); if (!job) return sendJSON(res, 200, { ok: false, error: 'no such job' });
+      const t0 = Date.now();
+      while (job.state === 'running' && Date.now() - t0 < 100000) await new Promise(r => setTimeout(r, 400));
+      if (job.state === 'running') return sendJSON(res, 200, { ok: true, summary: `STILL RUNNING (${job.done}/${job.total}). Call again: node ql.mjs crosscheck-status ${job.id}` });
+      if (job.state !== 'done') return sendJSON(res, 200, { ok: false, error: job.error || job.state });
+      if (st && st.emit && !job.shown) { job.shown = true; st.emit({ type: 'crosscheck', report: job.report }); }
+      return sendJSON(res, 200, { ok: true, summary: summarizeCrosscheck(job.report) });
+    }
     if (req.method === 'POST' && url.pathname === '/api/agent/validate') {
       const b = await readBody(req); const st = liveFor(b.sid);
       if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
@@ -2574,7 +2828,7 @@ const server = http.createServer(async (req, res) => {
         const rs = st.research ? rsLoad(st.research) : null, idea = rs && sp.idea ? rs.ideas.find(i => i.id === rsSafe(sp.idea)) : null;
         if (rs && sp.idea && !idea) throw new Error(`no idea "${sp.idea}" in research ${rs.id}: ${rs.ideas.map(i => i.id).join(', ')}`);
         if (idea) { idea.status = 'running'; rsSave(rs); if (st.emit) st.emit({ type: 'research', research: rs }); }
-        const job = startValidation({ code, symbol: st.chart.symbol, interval: st.chart.interval, bars: sp.bars || Math.min(d.maxBars, 10000), axes, costs, baseInputs: sp.baseInputs || {}, research: idea ? rs.id : null, idea: idea ? idea.id : null },
+        const job = startValidation({ code, symbol: st.chart.symbol, interval: st.chart.interval, bars: sp.bars || Math.min(d.maxBars, 10000), axes, costs, baseInputs: sp.baseInputs || {}, research: idea ? rs.id : null, idea: idea ? idea.id : null, deep: sp.deep, onStatus: t => st.emit && st.emit({ type: 'status', text: t }) },
           j => { if (st.emit && j.state === 'running') st.emit({ type: 'status', text: `Проверяю стратегию: ${j.done}/${j.total}…` }); });
         const t0 = Date.now();
         while (job.state === 'running' && Date.now() - t0 < 100000) await new Promise(r => setTimeout(r, 400));
@@ -2608,13 +2862,50 @@ const server = http.createServer(async (req, res) => {
       } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
     }
     // Panda: `node ql.mjs youtube <url>` — title, description, chapters and transcript of a YouTube video → work/video_<id>.md
+    // the Lab page streams the downloaded video (Range requests for seeking) and posts key frames back
+    if (req.method === 'GET' && url.pathname.startsWith('/api/video/file/')) {
+      const job = VFRAMES.get(url.pathname.slice(16));
+      if (!job || !fs.existsSync(job.file)) return sendJSON(res, 404, { error: 'not found' });
+      const size = fs.statSync(job.file).size, ext = path.extname(job.file).slice(1).toLowerCase();
+      const type = ext === 'webm' ? 'video/webm' : ext === 'mkv' ? 'video/x-matroska' : 'video/mp4';
+      const m = String(req.headers.range || '').match(/bytes=(\d*)-(\d*)/);
+      if (m) {
+        const start = m[1] ? +m[1] : Math.max(0, size - (+m[2] || 0)), end = m[1] && m[2] ? Math.min(+m[2], size - 1) : size - 1;
+        if (start >= size || start > end) { res.writeHead(416, { 'content-range': `bytes */${size}` }); return res.end(); }
+        res.writeHead(206, { 'content-type': type, 'content-length': end - start + 1, 'content-range': `bytes ${start}-${end}/${size}`, 'accept-ranges': 'bytes', 'cache-control': 'no-store' });
+        return fs.createReadStream(job.file, { start, end }).pipe(res);
+      }
+      res.writeHead(200, { 'content-type': type, 'content-length': size, 'accept-ranges': 'bytes', 'cache-control': 'no-store' });
+      return fs.createReadStream(job.file).pipe(res);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/video/frames') {
+      if (!localOrigin(req)) return sendJSON(res, 403, { error: 'forbidden origin' });
+      const b = await readBody(req); const job = VFRAMES.get(String(b.token || ''));
+      if (!job) return sendJSON(res, 200, { ok: false, error: 'no such job' });
+      if (b.dataUrl) {
+        const mm = String(b.dataUrl).match(/^data:image\/jpeg;base64,(.+)$/);
+        if (mm && job.frames.length < 24) job.frames.push({ t: Math.max(0, Number(b.t) || 0), buf: Buffer.from(mm[1], 'base64') });
+      }
+      if (b.done) { if (b.error) job.error = String(b.error).slice(0, 200); job.done(); }
+      return sendJSON(res, 200, { ok: true });
+    }
+    if (CFG.mock && req.method === 'POST' && url.pathname === '/api/debug/frames') { // test hook (MOCK only): a local file instead of a YouTube download
+      const b = await readBody(req); const st = liveFor(b.sid);
+      const r = await framesFromFile(st, { id: 'test', duration: Number(b.duration) || 20, chapterStarts: [], transcript: '' }, String(b.file));
+      return sendJSON(res, 200, r.ok ? { ok: true, frames: r.frames } : { ok: false, error: r.why });
+    }
     if (req.method === 'POST' && url.pathname === '/api/agent/youtube') {
       const b = await readBody(req); const st = liveFor(b.sid);
       try {
         if (st && st.emit) st.emit({ type: 'status', text: 'Читаю видео YouTube…' });
         const v = await ytFetch(b.url);
-        if (st && st.emit) st.emit({ type: 'video', video: v });
-        return sendJSON(res, 200, { ok: true, summary: `VIDEO "${v.title}" by ${v.channel || '?'}, ${Math.round(v.duration / 60)} min, language ${v.lang || '?'}, subtitles ${v.subs || 'NONE'} (${v.words} words).\nRead ${v.file} (title, description, chapters, timestamped transcript)${v.thumb ? ` and look at the thumbnail ${v.thumb}` : ''}, then follow the "Strategy from a video" section of your instructions.` });
+        if (st && st.emit) st.emit({ type: 'video', video: { ...v, transcript: undefined, chapterStarts: undefined } });
+        let fr = { ok: false, why: 'skipped' };
+        if (b.frames !== false) { try { fr = await ytFrames(st, v); } catch (e) { fr = { ok: false, why: e.message }; } }
+        if (st && st.emit && fr.ok) st.emit({ type: 'status', text: `Посмотрел видео: ${fr.frames.length} кадров` });
+        const framesNote = fr.ok ? `\nFRAMES: ${fr.frames.length} key frames of the video are saved and listed at the end of ${v.file} (section «Кадры»). READ THEM (Read tool, they are images): for a video without speech read all; otherwise read every frame from the strategy/entry/example chapters. Describe what the author draws (levels, zones, Fibonacci, entry/SL/TP) and cite frames as [m:ss кадр] in the rule card.`
+          : `\nFRAMES: not available (${fr.why}). If the rules are only shown on screen, ask the user for 3–5 screenshots.`;
+        return sendJSON(res, 200, { ok: true, summary: `VIDEO "${v.title}" by ${v.channel || '?'}, ${Math.round(v.duration / 60)} min, language ${v.lang || '?'}, subtitles ${v.subs || 'NONE'} (${v.words} words).\nRead ${v.file} (title, description, chapters, timestamped transcript)${v.thumb ? ` and look at the thumbnail ${v.thumb}` : ''}, then follow the "Strategy from a video" section of your instructions.` + framesNote });
       } catch (e) {
         if (e.code === 'NO_YTDLP' && st && st.emit) st.emit({ type: 'ytdlp-missing' });
         return sendJSON(res, 200, { ok: false, error: e.message + (e.code === 'NO_YTDLP' ? ' Tell the user: press «Установить yt-dlp» in the chat card (or Settings → «Видео YouTube»), then send the link again.' : '') });

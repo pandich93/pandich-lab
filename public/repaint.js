@@ -4,7 +4,7 @@
   const A = window.QLApp; if (!A || A.EMBED) return;
   const { esc, S } = A;
   const T = s => (window.QLI18n ? window.QLI18n.t(s) : s);
-  const VERD = { clean: 'ok', delayed: 'warn', hides: 'warn', repaints: 'bad', error: 'na' };
+  const VERD = { clean: 'ok', markup: 'ok', delayed: 'warn', hides: 'warn', repaints: 'bad', error: 'na' };
   const ST = { ok: ['✓', 'ok'], delay: ['◷', 'warn'], hides: ['−', 'warn'], repaint: ['✕', 'bad'] };
   const STXT = { ok: 'совпадает', delay: 'с задержкой', hides: 'удаляет', repaint: 'перерисовывает' };
   const KIND = { plot: 'линия plot', shape: 'метка plotshape', bg: 'фон bgcolor', alert: 'алерты', trades: 'сделки', label: 'label.new', line: 'line.new', box: 'box.new' };
@@ -94,7 +94,7 @@
         ${r.lint && r.lint.length ? `<div class="ind-grp">Подсказки по коду</div>${r.lint.map(h => `<div class="rp-lint ${SEV[h.sev] || 'na'}"><b><span>${esc(T(String(h.line).includes(",") ? "строки" : "строка"))}</span> <span data-noi18n>${h.line}</span></b> <span>${esc(h.text)}</span></div>`).join('')}` : ''}
         <div class="vd-hint">«Перерисовывает» — на истории значение не то, что было видно на закрытии бара. «С задержкой» — метка появилась через несколько баров, но нарисована на прошлом баре. «Удаляет» — объект был виден, потом удалён, и на истории его нет. Изменения внутри незакрытого бара (по тикам) не проверяются.</div>
       </div>
-      <div class="ind-f"><button class="ind-btn" data-a="md">Скопировать отчёт</button><span class="sp"></span>${V.code !== 'clean' && V.code !== 'error' && window.QLChat ? '<button class="ind-btn" data-a="fix">Попросить Panda исправить</button>' : ''}<button class="ind-btn pri" data-a="close">Закрыть</button></div>`;
+      <div class="ind-f"><button class="ind-btn" data-a="md">Скопировать отчёт</button><span class="sp"></span>${V.code !== 'clean' && V.code !== 'markup' && V.code !== 'error' && window.QLChat ? '<button class="ind-btn" data-a="fix">Попросить Panda исправить</button>' : ''}<button class="ind-btn pri" data-a="close">Закрыть</button></div>`;
     dlg.querySelector('.ind-x').onclick = close; dlg.querySelector('[data-a="close"]').onclick = close;
     dlg.querySelectorAll('.rp-go').forEach(b => { b.onclick = () => jump(+b.dataset.t); });
     dlg.querySelector('[data-a="md"]').onclick = async e => { try { await navigator.clipboard.writeText(toMarkdown(r)); e.target.textContent = '✓ ' + T('Скопировано'); } catch { e.target.textContent = T('Не удалось скопировать'); } };

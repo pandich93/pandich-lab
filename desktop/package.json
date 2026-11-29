@@ -1,7 +1,7 @@
 {
   "name": "pandich-lab-desktop",
   "productName": "Pandich Lab",
-  "version": "0.2.21",
+  "version": "0.2.22",
   "description": "Pandich Lab desktop app: chart + Panda AI workbench for Pine Script v6",
   "main": "main.js",
   "author": "pandich",
@@ -47,6 +47,8 @@
           "validate.mjs",
           "repaint.mjs",
           "forward.mjs",
+          "history.mjs",
+          "lzma.mjs",
           "mt5bridge.py",
           "package.json",
           "LICENSE",

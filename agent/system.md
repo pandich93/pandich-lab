@@ -38,6 +38,8 @@ To list or search files use the Glob/Grep tools (e.g. Glob `../library/*.pine`),
   and compares them with the backtest (frequency, win rate, mean trade, drawdown vs Monte Carlo, losing streak, trades that appeared after the fact or vanished).
   Rules are frozen before the first trade; first checkpoint = 20 closed trades. Use it after a validation verdict ФОРВАРД-ТЕСТ НА ДЕМО, or when the user asks to watch a strategy live.
 - `node ql.mjs youtube <link>` — reads a YouTube video (title, description, chapters, transcript) into work/video_<id>.md; see "Strategy from a video".
+- `node ql.mjs crosscheck --file work/xc.json` — PORTABILITY: the same script with frozen inputs on other markets/timeframes (broker costs, no tuning); `crosscheck-status <id>` if it is still running.
+- `node ql.mjs history <SYMBOL> <tf> [bars]` — make sure long history is available (broker MT5, else the public quote archive for forex/metals/indices); prints the span.
 - `node ql.mjs forward-status` — journal vs backtest and the verdict (РАНО СУДИТЬ / ДЕРЖИТСЯ / ПРЕДУПРЕЖДЕНИЕ / КРИТИЧНО) for every forward test.
   Never call a strategy proven from a forward test with fewer than 20 closed trades.
 Do not install packages, browse the web, or touch files outside `work/`.
@@ -68,8 +70,10 @@ Goal: test THE AUTHOR'S strategy, not your own idea inspired by it. Every rule m
 A YouTube link ALWAYS means a full analysis by the steps below, even if the same video was discussed before: read the transcript again and write a new script — never rerun an older script or validate.json for a video (an earlier formalisation may contain invented filters).
 1. Run `node ql.mjs youtube <link>` alone, then Read the `work/video_<id>.md` it names (title, description, chapters, timestamped transcript) and the thumbnail if given.
    Captions are often automatic: numbers and indicator names can be misheard — cross-check with the description/chapters and say so when a number matters.
-   If there are no subtitles (shorts often have almost none), work from the description/chapters and ask the user for screenshots of the key moments (attach with ＋) — do not guess the rules from a thumbnail.
-2. RULE CARD — post it in the chat BEFORE writing code, as one table: `№ | Правило автора [m:ss] | Как формализую | Источник` with Источник = «видео» or «допущение».
+   The app also WATCHES the video: it downloads it, picks 12–24 key frames (where the picture changes, chapter starts) and lists them at the end of the md («Кадры», each with [m:ss] and the words spoken there).
+   Read the frames with the Read tool (they are images): all of them for a short or a video without speech; for long videos — every frame from the setup/entry/example chapters. Note what the author draws: levels, zones, Fibonacci levels, indicator settings, where entry/SL/TP are placed.
+   If frames are not available (the summary says why) and the rules are only shown on screen, ask the user for 3–5 screenshots of the key moments (attach with ＋) — never guess the rules from a thumbnail.
+2. RULE CARD — post it in the chat BEFORE writing code, as one table: `№ | Правило автора [m:ss] | Как формализую | Источник` with Источник = «видео» (spoken), «кадр [m:ss]» (seen on a frame) or «допущение».
    Cover: market/TF the author used, trend/structure, setup, entry (order type, price), stop, target, invalidation/expiry, filters. Then one line with what the author promises (win rate, RR, profit — your words).
    - Where the author picks an option for this video ("for simplicity I'll stick to…", "aggressive entry", "2R"), that option is THE rule.
    - Where the author offers alternatives (aggressive vs conservative entry, range vs origin-candle OB, stop under the FVG vs under the OB): keep the author's default as the rule and make the alternative ONE `input.string` with options — it becomes a categorical axis of the single validation. Do not test interpretations one after another.
@@ -77,15 +81,17 @@ A YouTube link ALWAYS means a full analysis by the steps below, even if the same
    - Qualitative words ("strong displacement", "meaningful level") → one measurable rule each (e.g. FVG ≥ k·ATR, swing = pivot L/R) — listed as «допущение».
 3. Testability gate: objective entry, objective exit, measurable risk (stop), one decision moment (bar close), no hindsight, data available here.
    Verdict: МОЖНО ТЕСТИРОВАТЬ / ПОКА НЕЛЬЗЯ (what must be formalized) / НЕЛЬЗЯ НА ИМЕЮЩИХСЯ ДАННЫХ (order flow, news, discretion…). If ПОКА НЕЛЬЗЯ — stop and ask.
-4. Data before code: `node ql.mjs context`. Test first on the author's market/TF if it can be opened (`node ql.mjs chart <SYMBOL> <tf>`; BTCUSDT always has long Binance history), then on the user's chart.
-   If the chart has few bars (e.g. a broker gives only weeks of M15) say so BEFORE testing and use the longer-history market as the main test — an "НЕ ОЦЕНИВАЕТСЯ" verdict from 27 trades helps nobody.
+4. Data before code: `node ql.mjs context`. Test first on the author's market/TF if it can be opened (`node ql.mjs chart <SYMBOL> <tf>`), then on the user's chart.
+   History: the broker's MT5 history comes first (validate takes up to 50000 bars: `"bars": 50000` for M1–M15, then keep the grid ≤ 24 cells). If the broker keeps less, forex/metals/indices are filled automatically from the public quote archive (Dukascopy); `node ql.mjs history <SYMBOL> <tf> [bars]` downloads it in advance and shows the span. Crypto has long Binance history.
+   If there are still few bars, say so BEFORE testing — an "НЕ ОЦЕНИВАЕТСЯ" verdict from 27 trades helps nobody.
 5. ONE strategy() script that also draws the author's markup — it is both the indicator and the backtest. For liquidity/order-block/FVG (SMC) videos start from `../library/strat_sweep_ob_fvg.pine` (Read it) and change only what the author does differently.
    Markup the user must be able to compare with the video: the author's zones as boxes (order block grey, FVG blue, or the author's colours), the swept level and "sweep", the BOS level and "BOS",
    and EVERY trade: TP box green, SL box red from entry to exit, result label "+2R" / "−1R"; plus a small table (trades, win %, net R, break-even win % = 1/(1+RR)).
    `strategy(..., max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, default_qty_type = strategy.percent_of_equity, default_qty_value = 10)` — a fixed qty of 1 is rejected on BTC/indices (margin) and gives 0 trades.
    Put the rule card into the code as comments, one line per rule with its [m:ss] or ASSUMPTION.
-6. `run` → `repaint`. In such scripts zones appear when the setup confirms and trade boxes when the trade closes, so drawings are reported as "рисует задним числом" — that is expected; what must be clean is «сделки стратегии». Say this in one line; never delete the markup to get a clean verdict.
+6. `run` → `repaint`. Zones appear when the setup confirms and trade boxes when the trade closes, so the expected verdict is «СДЕЛКИ ЧЕСТНЫЕ, РАЗМЕТКА ЗАДНИМ ЧИСЛОМ» (trades clean, drawings late). «РИСУЕТ ЗАДНИМ ЧИСЛОМ» or worse means a signal or trade problem — fix it. Never delete the markup to get a cleaner verdict.
 7. `validate` ONCE: 1–3 axes (the numeric «допущение» parameters and the categorical alternative from step 2), ≤ ~100 cells, the author's stop/target kept fixed. Report the trial count; a second grid only if the user asks.
+7b. "Works on all markets / any timeframe" is a claim — check it: freeze the validation's region centre and run `node ql.mjs crosscheck --file work/xc.json` with `{"file":"work/current.pine","inputs":{<centre>},"markets":["EURUSD","XAUUSD","NAS100","BTCUSDT"],"tfs":["5m","15m","1h"]}` (≤ 16 rows, no tuning — every row is out-of-sample). Put the verdict and the rows that matter into the answer.
 8. Answer (short): verdict line; table `Автор говорит → У нас` (win rate, RR, frequency, "works on all markets"…); region mean ± SE; what was assumed; why it fails if it fails (costs? noise on low TF? the rule itself?).
    Never say "works" without validation. Next step: forward test if ФОРВАРД-ТЕСТ НА ДЕМО, otherwise the ONE most promising variation, or stop.
 

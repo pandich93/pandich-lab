@@ -64,9 +64,10 @@
     ov.addEventListener('mousedown', e => { if (e.target === ov) close(); });
     dlg.innerHTML = `<div class="ind-h"><b>История</b><input class="jr-q" id="jrQ" placeholder="Поиск по чатам" spellcheck="false"><button class="ind-x" title="Закрыть (Esc)">✕</button></div>
       <div class="jr-main"><div class="jr-list" id="jrList"><div class="ind-empty">Загрузка…</div></div><div class="jr-view" id="jrView"><div class="ind-empty">Выберите чат слева.</div></div></div>
-      <div class="ind-f"><span class="muted jr-note">Чаты, проверки и исследования хранятся у вас на компьютере (папка данных Pandich Lab).</span><span class="sp"></span><button class="ind-btn" id="jrResearch">🔬 Исследования</button></div>`;
+      <div class="ind-f"><span class="muted jr-note">Чаты, проверки и исследования хранятся у вас на компьютере (папка данных Pandich Lab).</span><span class="sp"></span><button class="ind-btn" id="jrVideos">▶ Проверенные видео</button><button class="ind-btn" id="jrResearch">🔬 Исследования</button></div>`;
     dlg.querySelector('.ind-x').onclick = close;
     dlg.querySelector('#jrResearch').onclick = () => { close(); window.QLValidate && window.QLValidate.listResearch(); };
+    dlg.querySelector('#jrVideos').onclick = () => { close(); videos(); };
     const listEl = dlg.querySelector('#jrList'), view = dlg.querySelector('#jrView');
     let items = [], sel = null;
     const renderList = (arr, snip) => {
@@ -112,5 +113,55 @@
     setTimeout(() => dlg.querySelector('#jrQ').focus(), 30);
   }
   const hb = document.getElementById('historyBtn'); if (hb) hb.onclick = open;
-  window.QLJournal = { open, validationCard, researchCard, toMarkdown };
+  // ───────── checked videos: every YouTube video Panda analysed, with the verdicts, a way back to the chat and a ready-to-post summary ─────────
+  const VC = { no: 'bad', check: 'warn', forward: 'ok', na: 'na', yes: 'ok', mixed: 'warn' };
+  const mmss = s => { s = Math.round(s || 0); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  function videoSummary(v) {
+    const L = [`▶ ${v.title}${v.channel ? ` — ${v.channel}` : ''}`, v.url];
+    if (v.validation) {
+      const R = v.validation.region;
+      L.push(`${T('Проверка')}: ${v.validation.verdict ? T(v.validation.verdict.title) : '—'}${R ? ` (Sharpe ${f(R.mean)} ± ${f(R.se)}${Number.isFinite(v.validation.dsr) ? `, deflated ${f(v.validation.dsr)}` : ''}${Number.isFinite(v.validation.wf) ? `, WF OOS ${f(v.validation.wf)}` : ''})` : ''}`);
+    } else L.push(T('Проверки ещё не было.'));
+    if (v.crosscheck) {
+      L.push(`${T('Переносимость')}: ${T(v.crosscheck.verdict.title)}`);
+      for (const r of (v.crosscheck.rows || []).filter(r => !r.error)) L.push(`  ${r.market} ${r.interval}: ${r.n} ${T('сделок')}, PF ${f(r.pf)}, ${r.netPct >= 0 ? '+' : ''}${f(r.netPct, 1)}%`);
+    }
+    L.push(T('Проверено в Pandich Lab: бэктест с издержками, поправка на перебор, walk-forward. Это не инвестиционная рекомендация.'));
+    return L.join('\n');
+  }
+  async function videos() {
+    const ov = document.createElement('div'); ov.className = 'ind-ov';
+    const dlg = document.createElement('div'); dlg.className = 'ind-dlg jr-dlg vl-dlg'; ov.appendChild(dlg); document.body.appendChild(ov);
+    const close = () => { document.removeEventListener('keydown', onKey, true); ov.remove(); };
+    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    document.addEventListener('keydown', onKey, true);
+    ov.addEventListener('mousedown', e => { if (e.target === ov) close(); });
+    dlg.innerHTML = `<div class="ind-h"><b>Проверенные видео</b><button class="ind-x" title="Закрыть (Esc)">✕</button></div><div class="vl-list"><div class="ind-empty">Загрузка…</div></div>`;
+    dlg.querySelector('.ind-x').onclick = close;
+    const list = dlg.querySelector('.vl-list'), j = await get('/api/videos');
+    if (!j.ok || !j.list.length) { list.innerHTML = `<div class="ind-empty">${esc(T('Пока ни одного видео. Отправьте Panda ссылку на YouTube — разбор появится здесь.'))}</div>`; return; }
+    list.innerHTML = j.list.map((v, i) => {
+      const vv = v.validation && v.validation.verdict, xv = v.crosscheck && v.crosscheck.verdict;
+      return `<div class="vl-it" data-i="${i}">
+        <img class="vl-th" src="https://i.ytimg.com/vi/${encodeURIComponent(v.id)}/mqdefault.jpg" alt="" loading="lazy">
+        <div class="vl-b"><div class="vl-t" data-noi18n>${esc(v.title || v.id)}</div>
+          <div class="vl-m"><span data-noi18n>${esc(v.channel || '')}</span> · ${mmss(v.duration)} · ${dt(v.at)}</div>
+          <div class="vl-v">${vv ? `<span class="vl-badge ${VC[vv.code] || 'na'}">${esc(T(vv.title))}</span>` : `<span class="vl-badge na">${esc(T('без проверки'))}</span>`}${xv ? `<span class="vl-badge ${VC[xv.code] || 'na'}">${esc(T('Переносимость'))}: ${esc(T(xv.title))}</span>` : ''}</div>
+          <div class="vl-a"><button class="st-chatbtn" data-a="chat">Открыть чат</button><button class="st-chatbtn" data-a="copy">Скопировать итог</button><a class="st-chatbtn" href="${esc(v.url)}" target="_blank" rel="noopener">YouTube</a></div></div></div>`;
+    }).join('');
+    list.querySelectorAll('.vl-it').forEach(el => {
+      const v = j.list[+el.dataset.i];
+      el.querySelector('[data-a="chat"]').onclick = async () => {
+        const r = await get('/api/journal/' + encodeURIComponent(v.chat));
+        if (r.ok && window.QLChat) window.QLChat.continueChat(v.chat, r.journal.events);
+        close();
+      };
+      el.querySelector('[data-a="copy"]').onclick = async e => {
+        const txt = videoSummary(v);
+        try { await navigator.clipboard.writeText(txt); } catch { const ta = Object.assign(document.createElement('textarea'), { value: txt }); document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
+        e.target.textContent = T('Скопировано'); setTimeout(() => { e.target.textContent = T('Скопировать итог'); }, 1500);
+      };
+    });
+  }
+  window.QLJournal = { open, validationCard, researchCard, toMarkdown, videos };
 })();

@@ -9,6 +9,7 @@ const same = (a, b) => (isNum(a) && isNum(b) ? Math.abs(a - b) <= 1e-9 * Math.ma
 const fmt = v => (isNum(v) ? +v.toPrecision(8) : v === null || v === undefined ? 'na' : String(v));
 const EX = 6; // examples kept per output
 
+const MARKUP = new Set(['label', 'line', 'box']);
 // ───────── static hints from the source code (heuristics, not a verdict) ─────────
 export function lintRepaint(code) {
   const out = [], lines = String(code || '').split('\n');
@@ -190,6 +191,10 @@ export function makeRepaintTracker({ bars, start, full }) {
     const verdict = errors && !runs ? { code: 'error', title: 'НЕ ПРОВЕРЕНО', text: `Скрипт не запускается на коротком куске истории: ${firstErr ? firstErr.text : ''}` }
       : rp.length ? { code: 'repaints', title: 'ПЕРЕРИСОВЫВАЕТ', text: `${rp.map(o => o.name).slice(0, 4).join(', ')}: на истории значения не те, что были видны на закрытии бара. Сигналам на истории верить нельзя.` }
       : hd.length ? { code: 'hides', title: 'УДАЛЯЕТ ОБЪЕКТЫ НА ИСТОРИИ', text: `${hd.map(o => o.name).slice(0, 3).join(', ')}: часть того, что было видно в моменте, позже удаляется. На истории остаются только «выжившие» зоны и метки — визуально индикатор выглядит лучше, чем был в реальном времени.${delayTxt}` }
+      // only drawings (label/line/box) appear late, while the strategy's trades were checked and are clean → that is markup (a zone drawn once the
+      // setup confirms, a trade box once the trade closes), not a signal shown before it existed
+      : dl.length && dl.every(o => MARKUP.has(o.kind)) && list.some(o => o.kind === 'trades' && o.status === 'ok' && o.checks > 0) && list.filter(o => !MARKUP.has(o.kind)).every(o => o.status === 'ok')
+        ? { code: 'markup', title: 'СДЕЛКИ ЧЕСТНЫЕ, РАЗМЕТКА ЗАДНИМ ЧИСЛОМ', text: `Сделки стратегии совпадают с тем, что было видно на закрытии каждого бара. ${dl.map(o => o.name).slice(0, 3).join(', ')} появляются позже своей точки${dmax ? ` (до ${dmax} бар.)` : ''} — это разметка (зона рисуется после подтверждения, итог сделки — после её закрытия), а не сигнал. Результаты бэктеста этим не искажены.` }
       : dl.length ? { code: 'delayed', title: 'РИСУЕТ ЗАДНИМ ЧИСЛОМ', text: `${dl.map(o => o.name).slice(0, 4).join(', ')}: появляются позже бара, на котором нарисованы${dl.some(o => o.delay) ? ` (задержка до ${Math.max(...dl.filter(o => o.delay).map(o => o.delay.max))} бар.)` : ''}. Входить можно только в момент появления, а не там, где метка стоит на истории.` }
       : { code: 'clean', title: 'НЕ ПЕРЕРИСОВЫВАЕТ', text: 'На всех проверенных барах то, что видно на истории, совпадает с тем, что было видно на закрытии каждого бара.' };
     return { verdict, outputs: list, runs, errors, firstError: firstErr, window: { from: tSec[start], to: tSec[n - 1], bars: n - start, history: n }, ...meta };

@@ -1292,6 +1292,8 @@ async function send(text, opts = {}) {
         else if (ev.type === 'research' && window.QLValidate) { const c = window.QLValidate.researchCard(ev.research); if (!c.isConnected) msgs.insertBefore(c, statusEl); }
         else if (ev.type === 'validation' && window.QLValidate) msgs.insertBefore(window.QLValidate.chatCard(ev.report, target.id ? S.scripts.find(x => x.id === target.id) : null), statusEl);
         else if (ev.type === 'forward' && window.QLForward) msgs.insertBefore(window.QLForward.chatCard(ev.test), statusEl);
+        else if (ev.type === 'crosscheck') msgs.insertBefore(crosscheckCard(ev.report), statusEl);
+        else if (ev.type === 'video-frames') watchVideo(ev, txt => { if (statusEl.isConnected) statusEl.textContent = txt; });
         else if (ev.type === 'repaint' && window.QLRepaint) msgs.insertBefore(window.QLRepaint.chatCard(ev.report, target.id ? S.scripts.find(x => x.id === target.id) : null), statusEl);
         else if (ev.type === 'draw' && window.QLDraw) { for (const it of ev.items) window.QLDraw.add(it.type, it.pts, it.style); }
         else if (ev.type === 'draw-clear' && window.QLDraw) window.QLDraw.removeAgent();
@@ -1329,6 +1331,7 @@ function restoreChat(events, opts = {}) {
     else if (e.k === 'error') addMsg('err', '⚠ ' + esc(e.text));
     else if (e.k === 'validation' && window.QLJournal) msgs.appendChild(window.QLJournal.validationCard(e));
     else if (e.k === 'research' && window.QLJournal) msgs.appendChild(window.QLJournal.researchCard(e));
+    else if (e.k === 'crosscheck') msgs.appendChild(crosscheckCard(e));
   }
   setEmpty(!msgs.children.length);
   if (!opts.keepScroll) $('chatBody').scrollTop = $('chatBody').scrollHeight;
@@ -1368,6 +1371,76 @@ setInterval(() => { $('clock').textContent = new Date().toISOString().slice(11, 
 if (!EMBED) window.QLHub = QLHub;
 // ───────── YouTube cards in the chat ─────────
 const trI = x => (window.QLI18n ? window.QLI18n.t(x) : x);
+// ───────── watching a video for Panda: decode the downloaded file in a hidden <video>, find the moments where the picture changes,
+// and post JPEG key frames back to the server (Panda reads them as images). Works in the desktop app and in Chrome — no ffmpeg.
+async function watchVideo(ev, status) {
+  const post = b => fetch('/api/video/frames', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: ev.token, ...b }) });
+  const v = document.createElement('video');
+  v.muted = true; v.preload = 'auto'; v.playsInline = true;
+  Object.assign(v.style, { position: 'fixed', left: '-10000px', top: '0', width: '320px', height: '180px', opacity: '0', pointerEvents: 'none' });
+  document.body.appendChild(v);
+  const wait = (name, ms) => new Promise((res, rej) => {
+    const t = setTimeout(() => { cleanup(); rej(new Error(`${name}: timeout`)); }, ms);
+    const ok = () => { cleanup(); res(); }, bad = () => { cleanup(); rej(new Error(`видео не декодируется (код ${v.error ? v.error.code : '?'})`)); };
+    const cleanup = () => { clearTimeout(t); v.removeEventListener(name, ok); v.removeEventListener('error', bad); };
+    v.addEventListener(name, ok); v.addEventListener('error', bad);
+  });
+  try {
+    v.src = ev.url; await wait('loadedmetadata', 60000);
+    const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (ev.duration || 0);
+    if (!(dur > 0)) throw new Error('у видео нет длительности');
+    const seek = async t => { const x = Math.min(Math.max(0, t), Math.max(0, dur - 0.05)); if (Math.abs(v.currentTime - x) < 0.01) return; const p = wait('seeked', 20000); v.currentTime = x; await p; };
+    // pass 1 — cheap scan: how much the picture changes between samples
+    const n = Math.max(8, Math.min(dur <= 90 ? Math.ceil(dur * 2) : 240, 400)), step = dur / n;
+    const sc = document.createElement('canvas'); sc.width = 48; sc.height = 27;
+    const sx = sc.getContext('2d', { willReadFrequently: true });
+    let prev = null; const diffs = [];
+    for (let i = 0; i < n; i++) {
+      const t = (i + 0.5) * step; await seek(t);
+      sx.drawImage(v, 0, 0, 48, 27); const d = sx.getImageData(0, 0, 48, 27).data;
+      let sum = 0; if (prev) for (let k = 0; k < d.length; k += 4) sum += Math.abs(d[k] - prev[k]) + Math.abs(d[k + 1] - prev[k + 1]) + Math.abs(d[k + 2] - prev[k + 2]);
+      diffs.push({ t, s: sum }); prev = d;
+      if (i % 4 === 0) status(`Смотрю видео: ${Math.round((i + 1) / n * 100)}%`);
+    }
+    // choose: chapter starts, the biggest changes (a moment after the change), then even coverage; keep a minimum gap
+    const max = Math.max(4, Math.min(24, ev.max || 20)), gap = Math.max(0.8, dur / (max * 2.5)), pick = [];
+    const add = t => { if (t >= 0 && t <= dur && pick.length < max && pick.every(p => Math.abs(p - t) >= gap)) pick.push(t); };
+    for (const c of ev.chapters || []) add(c + 2);
+    for (const x of diffs.slice(1).sort((a, b) => b.s - a.s)) { if (pick.length >= Math.round(max * 0.7)) break; add(Math.min(dur, x.t + Math.min(0.5, step))); }
+    for (let k = 0; k < max * 3 && pick.length < max; k++) add(((k % max) + 0.5) * dur / max + (k >= max ? step / 2 : 0));
+    pick.sort((a, b) => a - b);
+    // pass 2 — full-size frames
+    const W = Math.min(1280, v.videoWidth || 1280), H = Math.round(W * ((v.videoHeight || 720) / (v.videoWidth || 1280)));
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx = cv.getContext('2d');
+    for (let i = 0; i < pick.length; i++) {
+      await seek(pick[i]); cx.drawImage(v, 0, 0, W, H);
+      await post({ t: pick[i], dataUrl: cv.toDataURL('image/jpeg', 0.85) });
+      status(`Смотрю видео: кадр ${i + 1}/${pick.length}`);
+    }
+    await post({ done: true });
+  } catch (e) {
+    log('video frames: ' + e.message);
+    try { await post({ done: true, error: e.message }); } catch { /* server gone */ }
+  } finally { v.removeAttribute('src'); try { v.load(); } catch { /* ignore */ } v.remove(); }
+}
+
+// ───────── portability card: the same frozen script on other markets / timeframes ─────────
+function crosscheckCard(rep) {
+  const d = document.createElement('div'); d.className = 'xc-card';
+  const ST = { plus: ['в плюсе', 'ok'], zero: ['около нуля', 'mid'], minus: ['в минусе', 'bad'], few: ['мало сделок', 'na'], error: ['нет данных', 'na'] };
+  const v = rep.verdict || { code: 'na', title: '—', text: '' }, vc = { yes: 'ok', no: 'bad', mixed: 'mid', na: 'na' }[v.code] || 'na';
+  const num = (x, k = 2) => (x === null || x === undefined || !Number.isFinite(+x)) ? '—' : (+x).toFixed(k);
+  const rows = (rep.rows || []).map(r => {
+    const [lab, cls] = ST[r.status] || ST.error;
+    const sym = r.symbol && String(r.symbol).toUpperCase() !== r.market ? ` <span class="muted">${esc(r.symbol)}</span>` : '';
+    return `<tr><td>${esc(r.market)}${sym}</td><td>${esc(r.interval)}</td><td>${r.error ? '—' : r.n}</td><td>${r.error ? '—' : num(r.win * 100, 0) + '%'}</td><td>${r.error ? '—' : num(r.pf)}</td><td>${r.error ? '—' : (r.netPct >= 0 ? '+' : '') + num(r.netPct, 1) + '%'}</td><td><span class="xc-st ${cls}"${r.error ? ` title="${esc(r.error)}"` : ''}>${lab}</span></td></tr>`;
+  }).join('');
+  d.innerHTML = `<div class="xc-h"><b>Переносимость</b><span class="xc-v ${vc}">${esc(v.title)}</span></div>`
+    + `<div class="xc-sub">${esc(v.text)}</div>`
+    + `<div class="md-tw"><table class="md-t"><thead><tr><th>Рынок</th><th>ТФ</th><th>Сделок</th><th>В плюс</th><th>PF</th><th>Итог</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+    + `<div class="xc-note">Параметры заморожены, издержки брокера, подбора нет: каждая строка — проверка вне выборки.</div>`;
+  return d;
+}
 function videoCard(v) {
   const el = document.createElement('div'); el.className = 'vd-card';
   const min = Math.max(1, Math.round((v.duration || 0) / 60));
