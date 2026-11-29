@@ -56,6 +56,13 @@ try {
     out(await post('/api/agent/crosscheck', { spec }));
   } else if (cmd === 'history') {
     out(await post('/api/agent/history', { symbol: rest[0], interval: rest[1], bars: rest[2] ? Number(rest[2]) : undefined }));
+  } else if (cmd === 'examples' && rest[0]) {
+    const raw = rest[0] === '--file' ? fs.readFileSync(path.resolve(rest[1]), 'utf8') : rest.join(' ');
+    let spec; try { spec = JSON.parse(raw); } catch (e) { console.log(`ERROR: invalid JSON: ${e.message}`); process.exit(1); }
+    if (spec.file) { spec.code = fs.readFileSync(path.resolve(spec.file), 'utf8'); delete spec.file; }
+    out(await post('/api/agent/examples', { spec }));
+  } else if (cmd === 'examples-status' && rest[0]) {
+    out(await post('/api/agent/examples-status', { id: rest[0] }));
   } else if (cmd === 'crosscheck-status' && rest[0]) {
     out(await post('/api/agent/crosscheck-status', { id: rest[0] }));
   } else if (cmd === 'research-plan' && rest[0]) {
@@ -83,7 +90,7 @@ try {
   } else if (cmd === 'draw-clear') {
     out(await post('/api/agent/draw-clear', {}));
   } else {
-    console.log('Usage: node ql.mjs run <file.pine> | chart <SYMBOL> [tf] | context | bars <tf> [n] [SYMBOL] | draw \'<json>\' | draw --file f.json | draw-clear | validate --file spec.json | validate-status <id> | crosscheck --file spec.json | crosscheck-status <id> | history [SYMBOL] [tf] [bars] | research-plan --file plan.json | research-skip <id> <reason> | research-summary | repaint [file.pine] [check] | repaint-status <id> | forward-start [file.pine] | forward-status | youtube <link>');
+    console.log('Usage: node ql.mjs run <file.pine> | chart <SYMBOL> [tf] | context | bars <tf> [n] [SYMBOL] | draw \'<json>\' | draw --file f.json | draw-clear | validate --file spec.json | validate-status <id> | examples --file spec.json | examples-status <id> | crosscheck --file spec.json | crosscheck-status <id> | history [SYMBOL] [tf] [bars] | research-plan --file plan.json | research-skip <id> <reason> | research-summary | repaint [file.pine] [check] | repaint-status <id> | forward-start [file.pine] | forward-status | youtube <link>');
     process.exit(2);
   }
 } catch (e) {

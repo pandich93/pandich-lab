@@ -13,6 +13,7 @@ import sys
 import json
 import time
 import re
+from datetime import datetime, timezone
 
 try:
     import MetaTrader5 as mt5
@@ -147,6 +148,23 @@ def handle(req):
             "c": r["close"].tolist(), "tv": r["tick_volume"].tolist(), "rv": r["real_volume"].tolist(),
             "sp": r["spread"].tolist(), "pt": mt5.symbol_info(sym).point,  # spread in points (Bid chart) → validation costs
             "maxbars": getattr(mt5.terminal_info(), "maxbars", 0),  # Tools → Options → Charts → Max bars in chart
+        })
+    if cmd == "range":  # bars between two times (seconds in the terminal's bar clock, i.e. UTC + server offset)
+        sym, tf = req["symbol"], req["tf"]
+        if tf not in TF:
+            return err(i, "unsupported timeframe %s" % tf)
+        if mt5.symbol_info(sym) is None:
+            return err(i, "NOSYM %s" % sym)
+        mt5.symbol_select(sym, True)
+        f = datetime.fromtimestamp(int(req["from"]), tz=timezone.utc)
+        t = datetime.fromtimestamp(int(req["to"]), tz=timezone.utc)
+        r = mt5.copy_rates_range(sym, TF[tf], f, t)
+        if r is None or len(r) == 0:
+            return err(i, "no rates for %s %s in range: %s" % (sym, tf, mt5.last_error()))
+        return ok(i, {
+            "t": r["time"].tolist(), "o": r["open"].tolist(), "h": r["high"].tolist(), "l": r["low"].tolist(),
+            "c": r["close"].tolist(), "tv": r["tick_volume"].tolist(), "rv": r["real_volume"].tolist(),
+            "sp": r["spread"].tolist(), "pt": mt5.symbol_info(sym).point,
         })
     return err(i, "unknown cmd %s" % cmd)
 

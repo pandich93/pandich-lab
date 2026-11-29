@@ -121,3 +121,21 @@ export async function archiveBars({ inst, scale, tfSec, want, cacheDir, ref, onP
   }
   return bars.slice(-want);
 }
+
+// bars between two UTC times (ms) from minute files — for checking a dated example from the past
+export async function archiveRange({ inst, scale, tfSec, fromMs, toMs, cacheDir, ref, budgetMs = 240000 }) {
+  const deadline = Date.now() + budgetMs, tfMs = tfSec * 1000, rows = [];
+  const d0 = Math.floor(fromMs / 864e5) * 864e5, today = Math.floor(Date.now() / 864e5) * 864e5;
+  for (let d = d0; d <= toMs && d < today; d += 864e5) {
+    if (Date.now() > deadline) throw new Error('архив котировок отвечает медленно — загруженное сохранено, повторите позже');
+    const dt = new Date(d), rel = `${dt.getUTCFullYear()}/${pad(dt.getUTCMonth())}/${pad(dt.getUTCDate())}/BID_candles_min_1.bi5`;
+    const b = await records(cacheDir, inst, rel); if (b) parse(b, d, scale, rows);
+  }
+  const fixed = fixScale(rows.filter(r => r.t >= fromMs && r.t <= toMs), ref, scale), bars = [];
+  for (const r of fixed) {
+    const bt = Math.floor(r.t / tfMs) * tfMs, last = bars[bars.length - 1];
+    if (last && last.openTime === bt) { last.high = Math.max(last.high, r.h); last.low = Math.min(last.low, r.l); last.close = r.c; last.volume += r.v; }
+    else bars.push({ openTime: bt, open: r.o, high: r.h, low: r.l, close: r.c, volume: r.v, closeTime: bt + tfMs - 1 });
+  }
+  return bars;
+}

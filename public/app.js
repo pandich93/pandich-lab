@@ -1293,6 +1293,7 @@ async function send(text, opts = {}) {
         else if (ev.type === 'validation' && window.QLValidate) msgs.insertBefore(window.QLValidate.chatCard(ev.report, target.id ? S.scripts.find(x => x.id === target.id) : null), statusEl);
         else if (ev.type === 'forward' && window.QLForward) msgs.insertBefore(window.QLForward.chatCard(ev.test), statusEl);
         else if (ev.type === 'crosscheck') msgs.insertBefore(crosscheckCard(ev.report), statusEl);
+        else if (ev.type === 'examples') msgs.insertBefore(examplesCard(ev.report), statusEl);
         else if (ev.type === 'video-frames') watchVideo(ev, txt => { if (statusEl.isConnected) statusEl.textContent = txt; });
         else if (ev.type === 'repaint' && window.QLRepaint) msgs.insertBefore(window.QLRepaint.chatCard(ev.report, target.id ? S.scripts.find(x => x.id === target.id) : null), statusEl);
         else if (ev.type === 'draw' && window.QLDraw) { for (const it of ev.items) window.QLDraw.add(it.type, it.pts, it.style); }
@@ -1332,6 +1333,7 @@ function restoreChat(events, opts = {}) {
     else if (e.k === 'validation' && window.QLJournal) msgs.appendChild(window.QLJournal.validationCard(e));
     else if (e.k === 'research' && window.QLJournal) msgs.appendChild(window.QLJournal.researchCard(e));
     else if (e.k === 'crosscheck') msgs.appendChild(crosscheckCard(e));
+    else if (e.k === 'examples') msgs.appendChild(examplesCard(e));
   }
   setEmpty(!msgs.children.length);
   if (!opts.keepScroll) $('chatBody').scrollTop = $('chatBody').scrollHeight;
@@ -1422,6 +1424,27 @@ async function watchVideo(ev, status) {
     log('video frames: ' + e.message);
     try { await post({ done: true, error: e.message }); } catch { /* server gone */ }
   } finally { v.removeAttribute('src'); try { v.load(); } catch { /* ignore */ } v.remove(); }
+}
+
+// ───────── author's examples card: does the script take the trades the author shows? ─────────
+function examplesCard(rep) {
+  const d = document.createElement('div'); d.className = 'xc-card';
+  const ST = { match: ['совпало', 'ok'], near: ['рядом', 'mid'], far: ['далеко', 'bad'], opposite: ['наоборот', 'bad'], missed: ['не взяла', 'bad'], nodata: ['нет данных', 'na'] };
+  const v = rep.verdict || { code: 'na', title: '—', text: '' }, vc = { ok: 'ok', partial: 'mid', bad: 'bad', na: 'na' }[v.code] || 'na';
+  const num = x => (x === null || x === undefined || !Number.isFinite(+x)) ? '—' : String(+(+x).toPrecision(6));
+  const tm = t => new Date(t * 1000).toISOString().slice(5, 16).replace('T', ' ');
+  const arrow = dir => dir === 'short' ? '▼' : '▲';
+  const rows = (rep.rows || []).map(r => {
+    const [lab, cls] = ST[r.status] || ST.nodata;
+    const au = `${arrow(r.dir)} ${num(r.entry)}<div class="muted" data-noi18n>${esc(r.time || '')}</div>`;
+    const fo = r.found ? `${arrow(r.dir)} ${num(r.found.entry)}<div class="muted" data-noi18n>${tm(r.found.time)} UTC</div>` : '—';
+    return `<tr><td>${esc(r.id)}${r.frame ? ` <span class="muted">[${esc(r.frame)}]</span>` : ''}</td><td data-noi18n>${esc(r.symbol || '')} ${esc(r.tf || '')}</td><td>${au}</td><td>${fo}</td><td><span class="xc-st ${cls}"${r.error ? ` title="${esc(r.error)}"` : ''}>${lab}</span></td></tr>`;
+  }).join('');
+  const clk = Number.isFinite(rep.clockOffsetH) ? `<div class="xc-note">Часы на графике автора ≈ UTC${rep.clockOffsetH >= 0 ? '+' : ''}${rep.clockOffsetH}.</div>` : '';
+  d.innerHTML = `<div class="xc-h"><b>Примеры автора</b><span class="xc-v ${vc}">${esc(v.title)}</span></div><div class="xc-sub">${esc(v.text)}</div>`
+    + `<div class="md-tw"><table class="md-t"><thead><tr><th>Пример</th><th>Рынок</th><th>Автор</th><th>Стратегия</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+    + clk + `<div class="xc-note">Проверяет, правильно ли поняты правила, а не прибыльность: примеры автор выбирал сам.</div>`;
+  return d;
 }
 
 // ───────── portability card: the same frozen script on other markets / timeframes ─────────

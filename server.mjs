@@ -10,7 +10,7 @@ import { PineTS, Indicator, BaseProvider } from 'pinets';
 import { buildReport, tradeCost, pnlScale, metrics as valMetrics } from './validate.mjs';
 import { baseline as fwBaseline, compare as fwCompare, summarizeForward, RULES as FW_RULES } from './forward.mjs';
 import { makeRepaintTracker, lintRepaint, summarizeRepaint } from './repaint.mjs';
-import { archiveInstrument, archiveBars } from './history.mjs';
+import { archiveInstrument, archiveBars, archiveRange } from './history.mjs';
 import { createRequire } from 'node:module';
 const PCore = createRequire(import.meta.url)('./public/profile-core.js'); // Market Profile (shared with the chart)
 
@@ -892,6 +892,142 @@ function summarizeCrosscheck(rep) {
   return L.join('\n');
 }
 
+// ───────── AUTHOR'S EXAMPLES: does the script take the trades the author shows on screen? ─────────
+// A fidelity test of the formalisation (the examples are hand-picked, so they say nothing about the edge).
+const EJOBS = new Map(); let ejobSeq = 0;
+function parseWhen(s, tz) {
+  const m = String(s || '').trim().match(/^(\d{4})-(\d{1,2})(?:-(\d{1,2}))?(?:[ T](\d{1,2}):(\d{2}))?/);
+  if (!m) return null;
+  const y = +m[1], mo = +m[2] - 1, d = m[3] ? +m[3] : null, hh = m[4] != null ? +m[4] : null, mi = m[5] != null ? +m[5] : 0;
+  const precision = d == null ? 'month' : hh == null ? 'day' : 'minute';
+  const z = String(tz || '').trim().toUpperCase(), zm = z.match(/^(?:UTC|GMT)\s*([+-])(\d{1,2})(?::?(\d{2}))?$/);
+  const off = z === 'UTC' || z === 'GMT' ? 0 : zm ? (zm[1] === '-' ? -1 : 1) * (+zm[2] + (+(zm[3] || 0)) / 60) : null; // author's clock = UTC + off
+  const clock = Date.UTC(y, mo, d ?? 1, hh ?? 0, mi), shift = off == null ? 0 : -off * 3.6e6;
+  let from = clock, to = clock;
+  if (precision === 'month') { from = Date.UTC(y, mo, 1); to = Date.UTC(y, mo + 1, 1); }
+  else if (precision === 'day') { from = Date.UTC(y, mo, d); to = from + 864e5; }
+  const pad = off == null ? 14 * 3.6e6 : precision === 'minute' ? 1.5 * 3.6e6 : 0; // unknown chart timezone → ±14 h
+  return { precision, tz: off, clock, center: precision === 'minute' ? clock + shift : (from + to) / 2 + shift, from: from + shift - pad, to: to + shift + pad };
+}
+async function fetchRange(r, tf, fromMs, toMs, ref) {
+  const tfMs = INTERVALS[tf] * 1000;
+  if (r.src === 'binance') {
+    for (const base of ['https://data-api.binance.vision/api/v3/klines', 'https://fapi.binance.com/fapi/v1/klines']) {
+      try {
+        const all = []; let start = fromMs;
+        while (start < toMs && all.length < 60000) {
+          const rr = await fetch(`${base}?symbol=${encodeURIComponent(r.symbol)}&interval=${tf}&startTime=${start}&endTime=${toMs}&limit=1000`, { signal: AbortSignal.timeout(15000) });
+          if (!rr.ok) throw new Error(`HTTP ${rr.status}`);
+          const rows = await rr.json(); if (!Array.isArray(rows) || !rows.length) break;
+          for (const k of rows) all.push({ openTime: k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5], closeTime: k[6] });
+          start = rows[rows.length - 1][0] + tfMs; if (rows.length < 1000) break;
+        }
+        if (all.length) { all.src = 'binance'; return all; }
+      } catch { /* next host */ }
+    }
+    throw new Error('Binance не отдал свечи за этот период');
+  }
+  const real = (MT5.symbols.get(r.symbol) || {}).name || r.name || r.symbol;
+  if (r.src === 'mt5') {
+    try {
+      const off = MT5.offset || 0, x = await mt5Call('range', { symbol: real, tf, from: Math.floor(fromMs / 1000) + off, to: Math.ceil(toMs / 1000) + off }, 60000);
+      const out = x.t.map((t, i) => ({ openTime: (t - off) * 1000, open: x.o[i], high: x.h[i], low: x.l[i], close: x.c[i], volume: x.rv[i] > 0 ? x.rv[i] : x.tv[i], closeTime: (t - off) * 1000 + tfMs - 1, ...(x.sp && x.pt ? { spread: x.sp[i] * x.pt } : {}) }));
+      if (out.length > 50) { out.src = 'mt5'; return out; }
+    } catch (e) { if (!archiveInstrument(real)) throw e; }
+  }
+  const ai = archiveInstrument(real);
+  if (ai) { const out = await archiveRange({ ...ai, tfSec: INTERVALS[tf], fromMs, toMs, cacheDir: HIST_DIR, ref }); out.src = 'archive'; return out; }
+  throw new Error('нет данных за этот период');
+}
+function startExamples(spec, onProgress) {
+  const code = String(spec.code || '');
+  if (!/^\s*strategy\s*\(/m.test(code)) throw new Error('Сверка с примерами работает со strategy(): в скрипте нет strategy(…)');
+  const examples = (Array.isArray(spec.examples) ? spec.examples : []).slice(0, 12);
+  if (!examples.length) throw new Error('Нет примеров: "examples":[{"id":"E1","frame":"3:41","symbol":"EURUSD","tf":"5m","time":"2025-03-12 14:30","tz":"unknown","dir":"long","entry":1.0842,"sl":1.0831,"tp":1.0864}]');
+  const id = 'e' + (++ejobSeq) + Date.now().toString(36);
+  const job = { id, state: 'running', done: 0, total: examples.length, error: null, report: null, onProgress };
+  EJOBS.set(id, job); for (const k of [...EJOBS.keys()].slice(0, -6)) EJOBS.delete(k);
+  runExamples(job, { ...spec, code, examples }).catch(e => { job.state = 'error'; job.error = e.message || String(e); job.onProgress && job.onProgress(job); });
+  return job;
+}
+async function runExamples(job, sp) {
+  const rows = [], draws = [];
+  for (const ex of sp.examples) {
+    const num = x => (x === null || x === undefined || x === '' ? NaN : Number(x));
+    const entry = num(ex.entry), sl = num(ex.sl), tp = num(ex.tp), dir = String(ex.dir || '').toLowerCase().startsWith('s') ? 'short' : 'long';
+    const row = { id: String(ex.id || `E${rows.length + 1}`), frame: ex.frame || '', symbol: String(ex.symbol || sp.chart.symbol).toUpperCase(), tf: normTf(ex.tf) || sp.chart.interval, time: ex.time || '', tz: ex.tz || 'unknown', dir, entry, sl, tp, status: 'nodata' };
+    if (Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(tp) && entry !== sl) row.rr = Math.abs(tp - entry) / Math.abs(entry - sl);
+    try {
+      const W = parseWhen(ex.time, ex.tz);
+      if (!W) throw new Error('не понял дату: нужно "2025-03-12 14:30", "2025-03-12" или "2025-03"');
+      if (W.from > Date.now()) throw new Error('дата в будущем');
+      const tfMs = INTERVALS[row.tf] * 1000;
+      if ((W.to - W.from) / tfMs > 40000) throw new Error('окно слишком широкое для этого ТФ — укажите хотя бы день');
+      const r = await resolveMarket(row.symbol); if (!r) throw new Error('нет такого рынка у брокера, на Binance и в архиве');
+      row.market = r.name || r.symbol;
+      const bars = await fetchRange(r, row.tf, W.from - 700 * tfMs, Math.min(Date.now(), W.to + 80 * tfMs), entry);
+      if (bars.length < 120) throw new Error(`мало данных за этот период: ${bars.length} баров`);
+      row.src = bars.src;
+      const res = await runPine({ code: sp.code, symbol: r.symbol, interval: row.tf, inputs: sp.inputs, barsIn: bars });
+      if (!res.strategy) throw new Error('скрипт не вернул strategy()');
+      const trades = [...res.strategy.closedtrades, ...(res.strategy.opentrades || [])].filter(t => t.entry_time).map(toVT);
+      const ci = bars.findIndex(b => b.openTime >= W.center), k = ci < 0 ? bars.length - 1 : ci;
+      let atr = 0, n = 0;
+      for (let i = Math.max(1, k - 14); i <= k; i++) { const b = bars[i], p = bars[i - 1].close; atr += Math.max(b.high - b.low, Math.abs(b.high - p), Math.abs(b.low - p)); n++; }
+      atr = n ? atr / n : NaN; row.atr = atr;
+      const want = dir === 'short' ? -1 : 1, inWin = trades.filter(t => t.et * 1000 >= W.from && t.et * 1000 <= W.to);
+      const score = t => (Number.isFinite(entry) && atr > 0 ? Math.abs(t.ep - entry) / atr : 0) + Math.abs(t.et * 1000 - W.center) / (14 * 3.6e6);
+      const same = inWin.filter(t => Math.sign(t.size) === want).sort((a, b) => score(a) - score(b)), opp = inWin.filter(t => Math.sign(t.size) === -want);
+      const best = same[0], dp = best && Number.isFinite(entry) && atr > 0 ? Math.abs(best.ep - entry) / atr : null;
+      if (best) {
+        row.status = dp === null ? (W.precision === 'minute' && W.tz !== null ? 'match' : 'near') : dp <= 0.5 ? 'match' : dp <= 2 ? 'near' : 'far';
+        row.found = { time: best.et, entry: best.ep, exit: best.xp || null, exitTime: best.xt || null, win: best.xt ? (best.xp - best.ep) * want > 0 : null, dAtr: dp };
+      } else row.status = opp.length ? 'opposite' : 'missed';
+      row.inWindow = inWin.length;
+      // the author's chart clock vs UTC (only meaningful for a minute-precise time in an unknown zone): from the matched trade, else from the price touch
+      if (W.precision === 'minute' && W.tz === null) {
+        const at = best && row.status !== 'far' ? best.et * 1000 : null;
+        if (at !== null) row.clockOffsetH = Math.round((W.clock - at) / 3.6e6);
+      }
+      // when did price actually trade at the author's entry? → the author's chart clock (if the timezone is unknown)
+      if (Number.isFinite(entry)) {
+        const ref = best ? best.et * 1000 : W.center; // with a matching trade, look for the touch next to it, not next to the author's (unknown-zone) clock
+        const touch = bars.filter(b => b.openTime >= W.from && b.openTime <= W.to && b.low <= entry && b.high >= entry).sort((a, b) => Math.abs(a.openTime - ref) - Math.abs(b.openTime - ref))[0];
+        if (touch) row.touch = Math.floor(touch.openTime / 1000); else row.noTouch = true;
+        if (touch && row.clockOffsetH === undefined && W.precision === 'minute' && W.tz === null) row.clockOffsetHGuess = Math.round((W.clock - touch.openTime) / 3.6e6);
+      }
+      // draw the author's trade on the chart when the chart shows this market/timeframe
+      const st = sp.st;
+      if (st && st.chart && Number.isFinite(entry) && Number.isFinite(sl) && Number.isFinite(tp) && symNorm(st.chart.symbol) === symNorm(r.symbol) && st.chart.interval === row.tf) {
+        const t1 = row.touch || Math.floor(W.center / 1000);
+        try { draws.push(await buildDrawing(st, { type: dir, t1, t2: t1 + 20 * INTERVALS[row.tf], entry, tp, sl, text: `Автор ${row.id}${row.frame ? ` [${row.frame}]` : ''}` })); } catch { /* drawing is optional */ }
+      }
+    } catch (e) { row.error = String(e.message || e).slice(0, 200); row.status = 'nodata'; }
+    rows.push(row); job.done++; job.onProgress && job.onProgress(job);
+  }
+  const ev = rows.filter(r => r.status !== 'nodata'), good = ev.filter(r => r.status === 'match' || r.status === 'near').length;
+  const offs = rows.map(r => r.clockOffsetH).filter(Number.isFinite), offOk = offs.length >= 2 && Math.max(...offs) - Math.min(...offs) <= 1;
+  const verdict = !ev.length ? { code: 'na', title: 'НЕ ПРОВЕРЕНО', text: 'Ни один пример не удалось найти в истории.' }
+    : good >= Math.ceil(ev.length * 2 / 3) ? { code: 'ok', title: 'ПРАВИЛА ПОНЯТЫ ВЕРНО', text: `Стратегия берёт ${good} из ${ev.length} сделок автора.` }
+    : good ? { code: 'partial', title: 'ПРАВИЛА ПОНЯТЫ ЧАСТИЧНО', text: `Стратегия берёт ${good} из ${ev.length} сделок автора — какое-то правило формализовано не так.` }
+    : { code: 'bad', title: 'ПРАВИЛА ПОНЯТЫ НЕВЕРНО', text: `Стратегия не берёт ни одной из ${ev.length} сделок автора.` };
+  job.report = { rows, verdict, clockOffsetH: offOk ? offs[0] : null, at: Date.now() };
+  job.draws = draws;
+  job.state = 'done'; job.onProgress && job.onProgress(job);
+}
+function summarizeExamples(rep) {
+  const d = t => new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ');
+  const L = [`AUTHOR'S EXAMPLES: ${rep.verdict.title} — ${rep.verdict.text}${rep.clockOffsetH !== null && rep.clockOffsetH !== undefined ? ` The author's chart clock ≈ UTC${rep.clockOffsetH >= 0 ? '+' : ''}${rep.clockOffsetH}.` : ''}`];
+  for (const r of rep.rows) {
+    if (r.error) { L.push(`${r.id}${r.frame ? ` [${r.frame}]` : ''} ${r.symbol} ${r.tf}: NO DATA — ${r.error}`); continue; }
+    L.push(`${r.id}${r.frame ? ` [${r.frame}]` : ''} ${r.market || r.symbol} ${r.tf} [${r.src}] author ${r.dir} ${Number.isFinite(r.entry) ? r.entry : '?'} at "${r.time}" (${r.tz})${r.rr ? `, planned ${fmtN(r.rr, 1)}R` : ''} → ${r.status.toUpperCase()}`
+      + (r.found ? `: strategy ${r.dir} ${+(+r.found.entry).toPrecision(7)} at ${d(r.found.time)} UTC${r.found.dAtr !== null ? ` (${fmtN(r.found.dAtr, 2)} ATR from the author's entry)` : ''}${r.found.win === null ? ', still open' : r.found.win ? ', closed in profit' : ', closed in loss'}` : `: ${r.inWindow || 0} trades in the window, none ${r.status === 'opposite' ? 'in the author\'s direction' : 'at all'}`)
+      + (r.touch ? `; price traded at the author's entry at ${d(r.touch)} UTC` : r.noTouch ? '; price never reached the author\'s entry in the window (wrong date/market or a futures/CFD price basis)' : ''));
+  }
+  L.push('MATCH = same direction, entry ≤ 0.5 ATR away; NEAR ≤ 2 ATR (or no entry price given); FAR = same direction but > 2 ATR; OPPOSITE / MISSED. This tests the formalisation only — the examples are hand-picked.');
+  return L.join('\n');
+}
+
 // ───────── REPAINT CHECK: whole history vs bar-by-bar prefixes of the same closed bars ─────────
 const RP_MAX_CHECK = 500, RP_MAX_HIST = 5000;
 const RJOBS = new Map(); let rjobSeq = 0;
@@ -1458,6 +1594,8 @@ function jrRecorder(b) {
       j.events.push({ t, k: 'validation', job, title: ev.report.meta && ev.report.meta.title, verdict: ev.report.verdict, region: R ? { mean: R.mean, se: R.se, size: R.size, center: R.center } : null, dsr: ev.report.dsr ? ev.report.dsr.deflated : null, wf: ev.report.wf ? ev.report.wf.oosSharpe : null });
     } else if (ev.type === 'video' && ev.video) {
       const v = ev.video; j.events.push({ t, k: 'video', id: v.id, title: v.title, channel: v.channel, url: v.url, duration: v.duration, subs: v.subs || null });
+    } else if (ev.type === 'examples' && ev.report) {
+      j.events.push({ t, k: 'examples', verdict: ev.report.verdict, clockOffsetH: ev.report.clockOffsetH, rows: ev.report.rows.map(r => ({ id: r.id, frame: r.frame, symbol: r.market || r.symbol, tf: r.tf, time: r.time, dir: r.dir, entry: r.entry, status: r.status, found: r.found || null, error: r.error })) });
     } else if (ev.type === 'crosscheck' && ev.report) {
       j.events.push({ t, k: 'crosscheck', title: ev.report.title, verdict: ev.report.verdict, rows: ev.report.rows.map(r => ({ market: r.market, symbol: r.symbol, interval: r.interval, n: r.n, win: r.win, pf: r.pf, netPct: r.netPct, status: r.status, error: r.error })) });
     } else if (ev.type === 'research' && ev.research) {
@@ -1480,10 +1618,11 @@ function videoList() {
     for (let i = 0; i < ev.length; i++) {
       if (ev[i].k !== 'video') continue;
       const nextV = ev.findIndex((e, k) => k > i && e.k === 'video'), end = nextV < 0 ? ev.length : nextV, after = ev.slice(i + 1, end);
-      const val = after.filter(e => e.k === 'validation').pop(), xc = after.filter(e => e.k === 'crosscheck').pop();
+      const val = after.filter(e => e.k === 'validation').pop(), xc = after.filter(e => e.k === 'crosscheck').pop(), exm = after.filter(e => e.k === 'examples').pop();
       out.push({ chat: j.id, at: ev[i].t, ...ev[i], k: undefined,
         validation: val ? { verdict: val.verdict, title: val.title, region: val.region, dsr: val.dsr, wf: val.wf, job: val.job } : null,
-        crosscheck: xc ? { verdict: xc.verdict, rows: xc.rows } : null });
+        crosscheck: xc ? { verdict: xc.verdict, rows: xc.rows } : null,
+        examples: exm ? { verdict: exm.verdict, good: exm.rows.filter(r => r.status === 'match' || r.status === 'near').length, total: exm.rows.filter(r => r.status !== 'nodata').length } : null });
     }
   }
   return out.sort((a, b) => b.at - a.at).slice(0, 200);
@@ -2768,6 +2907,41 @@ const server = http.createServer(async (req, res) => {
       if (h.state === 'running') return sendJSON(res, 200, { ok: true, summary: `STILL DOWNLOADING: ${h.status || '…'} Run the same history command again — downloaded files are cached.` });
       if (h.state === 'error') return sendJSON(res, 200, { ok: false, error: h.error });
       return sendJSON(res, 200, { ok: true, summary: h.result });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/agent/examples') {
+      const b = await readBody(req); const st = liveFor(b.sid);
+      if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
+      const sp = b.spec || {};
+      const code = String(sp.code || (st.lastGood && st.lastGood.code) || '');
+      try {
+        let meta = [];
+        try { meta = new Indicator(code).getInputsMeta(); } catch (e) { throw new Error(`compile: ${e.message}`); }
+        const inputs = {};
+        for (const [k, v] of Object.entries(sp.inputs || {})) {
+          const m = meta.find(x => x.varId === k || x.title === k || x.name === k);
+          if (!m) throw new Error(`no input "${k}". Inputs: ${meta.map(x => `${x.title || x.name} (${x.varId}, ${x.type})`).join('; ')}`);
+          inputs[m.varId || m.id || m.title] = v;
+        }
+        const job = startExamples({ code, inputs, examples: sp.examples, chart: st.chart, st },
+          j => { if (st.emit && j.state === 'running') st.emit({ type: 'status', text: `Сверяю с примерами автора: ${j.done}/${j.total}…` }); });
+        if (st.emit) st.emit({ type: 'status', text: `Сверяю с примерами автора: 0/${job.total}…` });
+        const t0 = Date.now();
+        while (job.state === 'running' && Date.now() - t0 < 100000) await new Promise(r => setTimeout(r, 400));
+        if (job.state === 'running') return sendJSON(res, 200, { ok: true, summary: `STILL RUNNING (${job.done}/${job.total}). Call: node ql.mjs examples-status ${job.id}` });
+        if (job.state !== 'done') return sendJSON(res, 200, { ok: false, error: job.error || job.state });
+        if (st.emit) { st.emit({ type: 'examples', report: job.report }); if (job.draws && job.draws.length) st.emit({ type: 'draw', items: job.draws }); job.shown = true; }
+        return sendJSON(res, 200, { ok: true, summary: summarizeExamples(job.report) });
+      } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/agent/examples-status') {
+      const b = await readBody(req); const st = liveFor(b.sid);
+      const job = EJOBS.get(String(b.id || '')); if (!job) return sendJSON(res, 200, { ok: false, error: 'no such job' });
+      const t0 = Date.now();
+      while (job.state === 'running' && Date.now() - t0 < 100000) await new Promise(r => setTimeout(r, 400));
+      if (job.state === 'running') return sendJSON(res, 200, { ok: true, summary: `STILL RUNNING (${job.done}/${job.total}). Call again: node ql.mjs examples-status ${job.id}` });
+      if (job.state !== 'done') return sendJSON(res, 200, { ok: false, error: job.error || job.state });
+      if (st && st.emit && !job.shown) { job.shown = true; st.emit({ type: 'examples', report: job.report }); if (job.draws && job.draws.length) st.emit({ type: 'draw', items: job.draws }); }
+      return sendJSON(res, 200, { ok: true, summary: summarizeExamples(job.report) });
     }
     if (req.method === 'POST' && url.pathname === '/api/agent/crosscheck') {
       const b = await readBody(req); const st = liveFor(b.sid);

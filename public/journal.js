@@ -122,6 +122,7 @@
       const R = v.validation.region;
       L.push(`${T('Проверка')}: ${v.validation.verdict ? T(v.validation.verdict.title) : '—'}${R ? ` (Sharpe ${f(R.mean)} ± ${f(R.se)}${Number.isFinite(v.validation.dsr) ? `, deflated ${f(v.validation.dsr)}` : ''}${Number.isFinite(v.validation.wf) ? `, WF OOS ${f(v.validation.wf)}` : ''})` : ''}`);
     } else L.push(T('Проверки ещё не было.'));
+    if (v.examples && v.examples.total) L.push(`${T('Примеры автора')}: ${v.examples.good}/${v.examples.total} — ${T(v.examples.verdict.title)}`);
     if (v.crosscheck) {
       L.push(`${T('Переносимость')}: ${T(v.crosscheck.verdict.title)}`);
       for (const r of (v.crosscheck.rows || []).filter(r => !r.error)) L.push(`  ${r.market} ${r.interval}: ${r.n} ${T('сделок')}, PF ${f(r.pf)}, ${r.netPct >= 0 ? '+' : ''}${f(r.netPct, 1)}%`);
@@ -146,7 +147,7 @@
         <img class="vl-th" src="https://i.ytimg.com/vi/${encodeURIComponent(v.id)}/mqdefault.jpg" alt="" loading="lazy">
         <div class="vl-b"><div class="vl-t" data-noi18n>${esc(v.title || v.id)}</div>
           <div class="vl-m"><span data-noi18n>${esc(v.channel || '')}</span> · ${mmss(v.duration)} · ${dt(v.at)}</div>
-          <div class="vl-v">${vv ? `<span class="vl-badge ${VC[vv.code] || 'na'}">${esc(T(vv.title))}</span>` : `<span class="vl-badge na">${esc(T('без проверки'))}</span>`}${xv ? `<span class="vl-badge ${VC[xv.code] || 'na'}">${esc(T('Переносимость'))}: ${esc(T(xv.title))}</span>` : ''}</div>
+          <div class="vl-v">${vv ? `<span class="vl-badge ${VC[vv.code] || 'na'}">${esc(T(vv.title))}</span>` : `<span class="vl-badge na">${esc(T('без проверки'))}</span>`}${xv ? `<span class="vl-badge ${VC[xv.code] || 'na'}">${esc(T('Переносимость'))}: ${esc(T(xv.title))}</span>` : ''}${v.examples && v.examples.total ? `<span class="vl-badge ${{ ok: 'ok', partial: 'warn', bad: 'bad' }[v.examples.verdict.code] || 'na'}">${esc(T('Примеры автора'))}: ${v.examples.good}/${v.examples.total}</span>` : ''}</div>
           <div class="vl-a"><button class="st-chatbtn" data-a="chat">Открыть чат</button><button class="st-chatbtn" data-a="copy">Скопировать итог</button><a class="st-chatbtn" href="${esc(v.url)}" target="_blank" rel="noopener">YouTube</a></div></div></div>`;
     }).join('');
     list.querySelectorAll('.vl-it').forEach(el => {
