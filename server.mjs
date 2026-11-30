@@ -1867,7 +1867,7 @@ async function agentTurnClaudeCode(body, emit) {
       windowsHide: true,
       windowsVerbatimArguments: isWin,
     });
-    const timer = setTimeout(() => { child.kill(); reject(new Error('Claude Code: превышен таймаут')); }, body.mode === 'research' ? Math.max(CFG.agentTimeoutMs, 30 * 60 * 1000) : CFG.agentTimeoutMs);
+    const timer = setTimeout(() => { child.kill(); reject(new Error('Claude Code: превышен таймаут')); }, (body.mode === 'research' || body.mode === 'video') ? Math.max(CFG.agentTimeoutMs, 30 * 60 * 1000) : CFG.agentTimeoutMs); // a video check (frames, examples, a grid on 1m) legitimately runs past 10 min
     let buf = '', errBuf = '', finalResult = null;
     // what the turn spent: tool calls by kind, the longest step, denials — shown under the reply and kept in the journal
     const ST = { t0: Date.now(), last: Date.now(), lastName: 'think', tools: {}, longest: { name: '', ms: 0 } };
