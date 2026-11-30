@@ -17,7 +17,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // 1. files the packaged server and Panda need (a missing one broke a real release before: "Cannot find package 'pinets'")
 for (const f of ['server.mjs', 'validate.mjs', 'repaint.mjs', 'forward.mjs', 'history.mjs', 'lzma.mjs', 'public/index.html', 'public/app.js',
-  'agent/system.md', 'agent/video.md', 'agent/research.md', 'agent/ql.mjs', 'library', 'node_modules/pinets/package.json']) {
+  'agent/system.md', 'agent/video.md', 'agent/research.md', 'agent/ql.mjs', 'agent/commands.mjs', 'library', 'node_modules/pinets/package.json']) {
   ok(fs.existsSync(path.join(SERVER_DIR, f)), `file ${f}`);
 }
 

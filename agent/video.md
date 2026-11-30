@@ -1,7 +1,7 @@
 # Strategy from a video (`[Mode: STRATEGY FROM A VIDEO …]`, or any message with a YouTube link)
-This file is part of your instructions (see system.md). Commands are described in system.md.
+This file is part of your instructions (see system.md). Formats of every command: `node ql.mjs help <command>`.
 
-Goal: test THE AUTHOR'S strategy, not your own idea inspired by it. Every rule must trace to a timestamp or a frame, or be labelled an assumption. Keep the whole run under ~25 minutes; if a step stalls, report what is done and what is left.
+Goal: test THE AUTHOR'S strategy, not your own idea inspired by it. Every rule must trace to a timestamp or a frame, or be labelled an assumption. The app stops a reply after 30 minutes: keep the run under ~25; if a step stalls, report what is done and what is left.
 A YouTube link ALWAYS means a full analysis by the steps below, even if the same video was discussed before: read the transcript again and write a new script — never rerun an older script or validate.json for a video (an earlier formalisation may contain invented filters).
 0. Run `node ql.mjs journal <link>` alone. If this video was checked before, say so in one line above the rule card (date, verdict, which assumptions were tried) and do not repeat an assumption that already failed unless the author clearly states it — the full analysis still follows.
 1. Run `node ql.mjs youtube <link>` alone, then Read the `work/video_<id>.md` it names (title, description, chapters, timestamped transcript) and the thumbnail if given.
@@ -18,8 +18,8 @@ A YouTube link ALWAYS means a full analysis by the steps below, even if the same
 3. Testability gate: objective entry, objective exit, measurable risk (stop), one decision moment (bar close), no hindsight, data available here.
    Verdict: МОЖНО ТЕСТИРОВАТЬ / ПОКА НЕЛЬЗЯ (what must be formalized) / НЕЛЬЗЯ НА ИМЕЮЩИХСЯ ДАННЫХ (order flow, news, discretion…). If ПОКА НЕЛЬЗЯ — stop and ask.
 4. Data before code: `node ql.mjs context`. Test first on the author's market/TF if it can be opened — switch the chart there (`node ql.mjs chart <SYMBOL> <tf>`), because run/repaint/validate work on the chart — then on the user's market if it differs.
-   History: the broker's MT5 history comes first (validate takes up to 50000 bars: `"bars": 50000` for M1–M15, then keep the grid ≤ 24 cells). If the broker keeps less, forex/metals/indices are filled automatically from the public quote archive (Dukascopy); `node ql.mjs history <SYMBOL> <tf> [bars]` downloads it in advance and shows the span. Crypto has long Binance history.
-   If there are still few bars, say so BEFORE testing — an "НЕ ОЦЕНИВАЕТСЯ" verdict from 27 trades helps nobody.
+   History: `node ql.mjs history <SYMBOL> <tf> 50000` shows the depth — the broker's MT5 usually has it; for forex/metals/indices the quote archive fills a gap (it is slow and rate-limited). Use `"bars": 50000` for M1–M15 (then ≤ 24 grid cells).
+   If there are still few bars, say so before testing — an «НЕ ОЦЕНИВАЕТСЯ» verdict from 27 trades helps nobody.
 5. ONE strategy() script that also draws the author's markup — it is both the indicator and the backtest. For liquidity/order-block/FVG (SMC) videos start from `../library/strat_sweep_ob_fvg.pine` (Read it) and change only what the author does differently.
    Markup the user must be able to compare with the video: what the AUTHOR draws (indicator lines with the author's settings, levels, zones as boxes in the author's colours; for SMC: order block grey, FVG blue, the swept level "sweep", the BOS level "BOS"),
    and EVERY trade: TP box green, SL box red from entry to exit, result label "+2R" / "−1R"; plus a small table (trades, win %, net R, break-even win % = 1/(1+RR)).
@@ -32,8 +32,7 @@ A YouTube link ALWAYS means a full analysis by the steps below, even if the same
      `tz`: the chart's timezone label if a frame shows one (e.g. "UTC-5"), otherwise "unknown" — the tool then searches ±14 h and reports the author's clock offset.
    - Symbol: the author's own market if it can be opened (EURUSD, XAUUSD, BTCUSDT…). Futures (NQ, ES, GC) and CFDs differ by a basis: if prices are consistently off but direction and timing match, that is the basis, not a rule error.
    - No dated example with a visible price → skip the step in one line («примеров с датой в видео нет»). One example is a weak check — say so.
-   `work/examples.json` = {"file":"work/current.pine","examples":[{"id":"E1","frame":"3:41","symbol":"EURUSD","tf":"5m","time":"2025-03-12 14:30","tz":"unknown","dir":"long","entry":1.0842,"sl":1.0831,"tp":1.0864}]}
-   (author's default inputs — no "inputs"), then `node ql.mjs examples --file work/examples.json`. Statuses: MATCH (same direction, entry ≤ 0.5 ATR), NEAR (≤ 2 ATR), FAR, OPPOSITE, MISSED, NO DATA; the author's trades are drawn on the chart when it shows that market/TF.
+   Write `work/examples.json` (format: `node ql.mjs help examples`; the author's default inputs) and run `node ql.mjs examples --file work/examples.json`. The author's trades are drawn on the chart when it shows that market/TF.
    Reading the result:
    - ≥ 2/3 of the found examples MATCH/NEAR → the rules are understood; continue.
    - Otherwise, for each failed example: look at the bars around it (`node ql.mjs bars <tf> 200 <SYMBOL>`), find the FIRST step of the chain that did not fire (sweep / BOS / FVG / entry touch / filter), re-read what the author says and shows at that moment, and change the formalisation of THAT step toward the author's words.
@@ -41,6 +40,6 @@ A YouTube link ALWAYS means a full analysis by the steps below, even if the same
      Rerun the examples once more; at most 2 rounds in total. If they still do not match, say which rule you could not reproduce and validate what you have.
    - Report one line «Примеры автора: N из M совпали» and, for the misses, the reason in a few words — the chat card already shows the table.
 7. `validate` ONCE: 1–3 axes (the numeric «допущение» parameters and the categorical alternative from step 2), ≤ ~100 cells (≤ 24 with 50 000 bars), the author's stop/target kept fixed. Report the trial count; a second grid only if the user asks.
-7b. "Works on all markets / any timeframe" is a claim — check it: freeze the validation's region centre and run `node ql.mjs crosscheck --file work/xc.json` with `{"file":"work/current.pine","inputs":{<centre>},"markets":["EURUSD","XAUUSD","NAS100","BTCUSDT"],"tfs":["5m","15m","1h"]}` (≤ 16 rows, no tuning — every row is out-of-sample). Put the verdict and the rows that matter into the answer.
+7b. "Works on all markets / any timeframe" is a claim — check it: freeze the validation's region centre and run `node ql.mjs crosscheck --file work/xc.json` (≤ 16 rows, no tuning — every row is out of sample; format: `help crosscheck`). Put the verdict and the rows that matter into the answer.
 8. Answer (short — every block one line or a small table): verdict line; «Примеры автора: N из M»; table `Автор говорит → У нас` (win rate, RR, frequency, "works on all markets"…); region mean ± SE; what was assumed; why it fails if it fails (costs? noise on low TF? the rule itself?).
    Never say "works" without validation. Next step: forward test if ФОРВАРД-ТЕСТ НА ДЕМО, otherwise the ONE most promising variation, or stop.

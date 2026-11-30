@@ -1,6 +1,7 @@
 // Pandich Lab — local charting workbench: chart + AI agent that writes Pine v6 and runs it via PineTS.
 // Run:  set ANTHROPIC_API_KEY=sk-ant-...   then   node server.mjs   → http://localhost:3777
 import http from 'node:http';
+import { commandIndex } from './agent/commands.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +35,14 @@ const HOME = process.env.QL_HOME ? path.resolve(process.env.QL_HOME) : __dirname
 const DESKTOP = process.env.QL_DESKTOP === '1';
 if (HOME !== __dirname) { // agent workspace lives in HOME; refresh the shipped agent files + library on every start (app updates)
   fs.mkdirSync(path.join(HOME, 'agent', 'work'), { recursive: true });
-  for (const f of ['ql.mjs', 'system.md', 'video.md', 'research.md']) { try { fs.copyFileSync(path.join(__dirname, 'agent', f), path.join(HOME, 'agent', f)); } catch (e) { console.error(`copy agent/${f}: ${e.message}`); } }
+  for (const f of ['ql.mjs', 'commands.mjs', 'system.md', 'video.md', 'research.md']) {
+    try {
+      const src = path.join(__dirname, 'agent', f), dst = path.join(HOME, 'agent', f);
+      // system.md gets the command index from agent/commands.mjs — the one place commands are described
+      if (f === 'system.md') fs.writeFileSync(dst, fs.readFileSync(src, 'utf8').replace('{{COMMANDS}}', commandIndex()));
+      else fs.copyFileSync(src, dst);
+    } catch (e) { console.error(`copy agent/${f}: ${e.message}`); }
+  }
   try { fs.cpSync(path.join(__dirname, 'library'), path.join(HOME, 'library'), { recursive: true, force: true }); } catch (e) { console.error(`copy library: ${e.message}`); }
 }
 
@@ -1820,15 +1828,16 @@ async function agentTurnClaudeCode(body, emit) {
   }
   st.clientState = body.chartState && typeof body.chartState === 'object' ? body.chartState : null;
   const MODES = {
-    look: 'chart analysis (run `node ql.mjs context` first; look at the attached chart image if any)',
+    // one line each: WHAT the user wants; HOW is in system.md / the mode files (one place, not repeated here)
+    look: 'chart analysis',
     build: 'build an indicator',
-    test: 'build a strategy(), run it, then validate it with `node ql.mjs validate` over its main inputs — answer with the verdict and the region mean ± SE, never the best grid cell',
-    alert: 'build an alert: alert()/alertcondition() on bar close; then tell the user to turn it on in the Watch panel (bell icon) to get Telegram/browser notifications',
+    test: 'build a strategy and test it honestly',
+    alert: 'build an alert on bar close and turn it into a Watch signal (watch-add)',
     code: 'fix / convert / explain the given Pine code',
     pic: 'rebuild what is shown on the attached image as Pine',
-    ideas: 'suggest trading-tool ideas for this market (data-driven, concise list), then build one if asked',
-    video: 'STRATEGY FROM A VIDEO: FIRST Read video.md (next to ql.mjs) and follow it step by step — it starts with `node ql.mjs youtube <link>`',
-    research: 'RESEARCH: FIRST Read research.md (next to ql.mjs) and follow it — register 3–5 different entry ideas with research-plan BEFORE testing'
+    ideas: 'suggest data-driven tool ideas for this market (short list); build one only if asked',
+    video: 'strategy from a video — Read video.md first',
+    research: 'research — Read research.md first'
   };
   const LEGACY = { chart: 'look', indicator: 'build', strategy: 'test', fix: 'code', screenshot: 'pic', brainstorm: 'ideas' };
   if (LEGACY[body.mode]) body.mode = LEGACY[body.mode];

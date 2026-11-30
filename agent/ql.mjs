@@ -24,6 +24,7 @@
 // Env (set by server when it spawns claude): QL_PORT, QL_SID
 import fs from 'node:fs';
 import path from 'node:path';
+import { commandHelp } from './commands.mjs'; // the one description of every command
 
 const PORT = process.env.QL_PORT || '3777';
 const SID = process.env.QL_SID || '';
@@ -111,8 +112,10 @@ try {
     out(await post('/api/agent/journal', { q: rest.join(' ') }));
   } else if (cmd === 'draw-clear') {
     out(await post('/api/agent/draw-clear', {}));
+  } else if (cmd === 'help') {
+    console.log(commandHelp(rest[0]));
   } else {
-    console.log('Usage: node ql.mjs run <file.pine> | chart <SYMBOL> [tf] | context | bars <tf> [n] [SYMBOL] | draw \'<json>\' | draw --file f.json | draw-clear | validate --file spec.json | validate-status <id> | examples --file spec.json | examples-status <id> | crosscheck --file spec.json | crosscheck-status <id> | history [SYMBOL] [tf] [bars] | research-plan --file plan.json | research-skip <id> <reason> | research-summary | repaint [file.pine] [check] | repaint-status <id> | forward-start [file.pine] | forward-status | youtube <link> | journal [query|link] | watch-add [file.pine] [name] | layout <id> | replay <bars|time>   (add --head N to any command to print only N lines)');
+    console.log(`Unknown command "${cmd || ''}".\n\n` + commandHelp());
     process.exit(2);
   }
 } catch (e) {

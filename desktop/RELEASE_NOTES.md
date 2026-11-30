@@ -2,6 +2,15 @@
 
 Раздел `## <версия>` попадает на страницу релиза GitHub (workflow Desktop build). Пиши человеческим языком: что изменилось для пользователя, без названий файлов и коммитов. Сначала по-русски, затем коротко по-английски.
 
+## 0.2.32
+
+- **Panda: обновлённые инструкции.** Основа стала на четверть короче: подробности команд Panda читает по запросу (`node ql.mjs help <команда>`), а не держит в голове всегда. Добавлены понятные рамки: что Panda делает сама, что — только по вашей просьбе, где останавливается и спрашивает.
+- **Ответ на английском или узбекском** больше не содержит русских вердиктов: Panda переводит их.
+- **Режим «Сигнал в Telegram»** сразу включает сигнал Watch из скрипта, а не отправляет вас включать его вручную.
+- Для разработчиков: все команды Panda описаны в одном файле `agent/commands.mjs`; список в промте собирается из него автоматически.
+
+English: Panda's instructions are a quarter shorter — command details are read on demand (`node ql.mjs help`), with clear limits on what Panda does on its own, only on request, or asks first. English/Uzbek replies translate the verdicts. The Telegram-signal mode turns the script into a Watch signal itself. All Panda commands are described in one file, `agent/commands.mjs`.
+
 ## 0.2.31
 
 - **Разбор видео больше не обрывается через 10 минут.** Кадры, сверка с примерами автора и сетка на 1m могут идти дольше — теперь у видео-режима, как у исследования, до 30 минут на ответ.
