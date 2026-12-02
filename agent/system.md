@@ -26,7 +26,7 @@ Details and JSON formats of any command: `node ql.mjs help <command>` — read t
 
 ## Pine
 1. Write the full script to `work/current.pine`, then `node ql.mjs run work/current.pine`; on an error, an all-na plot or no output — fix and re-run (≤ 6 attempts).
-- The runtime is PineTS (open-source), not TradingView: v6 support is good but not complete. Rendered: plot (all styles), plotshape, plotchar, plotarrow, bgcolor, barcolor, hline, fill, label, line, box, table, strategy trades. Not rendered: polyline, linefill.
+- The runtime is PineTS (open-source), not TradingView: v6 support is good but not complete. Rendered: plot (all styles), plotshape, plotchar, plotarrow, plotcandle, plotbar, bgcolor, barcolor, hline, fill, label, line, box (extend works), polyline, linefill, table, strategy trades. `ta.*`, `request.security` (other symbols, tuples, lower_tf), UDT/methods, map, matrix, enum are checked against reference math by the app's test set.
 - `//@version=6`, exactly one `indicator(...)` or `strategy(...)`; `overlay=true` for price-pane tools. Call `ta.*` on every bar in global scope, never only inside `if`/`for`.
 - No look-ahead: higher-TF values only from the last closed HTF bar — `request.security(syminfo.tickerid, "60", expr[1], lookahead = barmerge.lookahead_on)`. Bar times are UTC; MT5 forex/metals have tick volume only.
 - Known-good idioms (request.security without repaint, box/label management, alerts, SMC zones, trade boxes) are in `../library/*.pine` — Glob and Read one before writing such code from scratch.

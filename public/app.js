@@ -352,6 +352,23 @@ function seriesFor(sp, paneIndex) {
   return ser;
 }
 
+// plotcandle / plotbar → a candlestick or OHLC-bar series (per-bar colours from the script)
+function candleSeriesFor(cs, paneIndex) {
+  const up = cs.color || '#26a69a', dn = cs.color || '#ef5350', title = /#\d+$/.test(cs.title) ? '' : cs.title;
+  const base = { title, priceLineVisible: false, lastValueVisible: true, upColor: up, downColor: dn };
+  const ser = cs.bars ? chart.addSeries(LWC.BarSeries, base, paneIndex)
+    : chart.addSeries(LWC.CandlestickSeries, { ...base, wickUpColor: up, wickDownColor: dn, borderUpColor: up, borderDownColor: dn }, paneIndex);
+  ser.setData(cs.data.map(d => {
+    if (d.o === null) return { time: d.t };
+    const p = { time: d.t, open: d.o, high: d.h, low: d.l, close: d.c };
+    if (d.col) p.color = d.col;
+    if (!cs.bars) { if (d.wick) p.wickColor = d.wick; if (d.border || d.col) p.borderColor = d.border || d.col; }
+    return p;
+  }));
+  indicatorSeries.push(ser);
+  return ser;
+}
+
 function clearIndicators() {
   for (const p of priceLines) { try { p.series.removePriceLine(p.line); } catch { /* already gone */ } }
   priceLines = [];
@@ -382,8 +399,9 @@ function renderAll() {
     s._series = {};
     if (!s.visible || !s.result) continue;
     const R = s.result;
-    const subPane = R.series.some(x => x.pane !== 0) || (!R.overlay && R.hlines.length) ? nextPane++ : null;
+    const subPane = R.series.some(x => x.pane !== 0) || (R.candles || []).some(x => x.pane !== 0) || (!R.overlay && R.hlines.length) ? nextPane++ : null;
     R.series.forEach((sp0, i) => { const sp = styledPlot(s, sp0, i); if (sp) s._series[sp.title] = { api: seriesFor(sp, sp.pane === 0 ? 0 : subPane), pane: sp.pane === 0 ? 0 : subPane }; });
+    for (const cs of R.candles || []) s._series[cs.title] = { api: candleSeriesFor(cs, cs.pane === 0 ? 0 : subPane), pane: cs.pane === 0 ? 0 : subPane };
     for (const h of R.hlines) {
       let host = R.overlay ? candles : (Object.values(s._series).find(x => x.pane === subPane) || {}).api;
       if (!host && subPane !== null) host = seriesFor({ title: '', style: 'style_line', color: 'rgba(0,0,0,0)', data: S.bars.map(b => ({ t: b.time, v: null })) }, subPane);
@@ -467,7 +485,33 @@ function draw() {
         g.moveTo(x0, Y(a1)); g.lineTo(x1, Y(b1)); g.lineTo(x1, Y(b2)); g.lineTo(x0, Y(a2)); g.closePath(); g.fill();
       }
     }
-    if (!R.overlay && !R.labels.length && !R.lines.length && !R.boxes.length) continue;
+    if (!R.overlay && !R.labels.length && !R.lines.length && !R.boxes.length && !(R.polylines || []).length && !(R.linefills || []).length) continue;
+    // a line's screen segment with extend.left/right/both applied (shared by lines and linefills)
+    const seg = l => {
+      const a = T2L(l.t1), b = T2L(l.t2); if (a === null || b === null) return null;
+      let x1 = X(a), x2 = X(b), y1 = Y(l.y1), y2 = Y(l.y2);
+      if ([x1, x2, y1, y2].some(v => v === null)) return null;
+      const ext = String(l.extend || 'none');
+      if (x2 !== x1 && (ext.includes('right') || ext.includes('both'))) { const k = (y2 - y1) / (x2 - x1); const nx = x2 > x1 ? w : 0; y2 = y2 + k * (nx - x2); x2 = nx; }
+      if (x2 !== x1 && (ext.includes('left') || ext.includes('both'))) { const k = (y2 - y1) / (x2 - x1); const nx = x1 < x2 ? 0 : w; y1 = y1 + k * (nx - x1); x1 = nx; }
+      return [x1, y1, x2, y2];
+    };
+    // linefill: the area between two lines (under the lines themselves)
+    for (const f of R.linefills || []) {
+      const A = seg(f.a), B = seg(f.b); if (!A || !B || isClear(f.color)) continue;
+      g.fillStyle = f.color; g.beginPath(); g.moveTo(A[0], A[1]); g.lineTo(A[2], A[3]); g.lineTo(B[2], B[3]); g.lineTo(B[0], B[1]); g.closePath(); g.fill();
+    }
+    // polyline: a path through chart.point's (optionally closed, curved, filled)
+    for (const pl of R.polylines || []) {
+      const P = pl.points.map(q => { const li = T2L(q.t); const x = li === null ? null : X(li), y = Y(q.y); return x === null || y === null ? null : [x, y]; }).filter(Boolean);
+      if (P.length < 2) continue;
+      g.beginPath(); g.moveTo(P[0][0], P[0][1]);
+      if (pl.curved && P.length > 2) { for (let k = 1; k < P.length - 1; k++) { const mx = (P[k][0] + P[k + 1][0]) / 2, my = (P[k][1] + P[k + 1][1]) / 2; g.quadraticCurveTo(P[k][0], P[k][1], mx, my); } g.lineTo(P[P.length - 1][0], P[P.length - 1][1]); }
+      else for (let k = 1; k < P.length; k++) g.lineTo(P[k][0], P[k][1]);
+      if (pl.closed) g.closePath();
+      if (pl.fill && !isClear(pl.fill)) { g.fillStyle = pl.fill; g.fill(); }
+      if (!isClear(pl.color)) { g.strokeStyle = pl.color; g.lineWidth = pl.width || 1; g.setLineDash(dash(pl.style, g.lineWidth)); g.stroke(); g.setLineDash([]); }
+    }
     // boxes
     for (const b of R.boxes) {
       const bl1 = T2L(b.t1), bl2 = T2L(b.t2); if (bl1 === null || bl2 === null) continue;
@@ -485,12 +529,8 @@ function draw() {
     }
     // lines
     for (const l of R.lines) {
-      const ll1 = T2L(l.t1), ll2 = T2L(l.t2); if (ll1 === null || ll2 === null) continue;
-      let x1 = X(ll1), x2 = X(ll2), y1 = Y(l.y1), y2 = Y(l.y2);
-      if ([x1, x2, y1, y2].some(v => v === null)) continue;
-      const ext = String(l.extend || 'none');
-      if (x2 !== x1 && (ext.includes('right') || ext.includes('both'))) { const k = (y2 - y1) / (x2 - x1); const nx = x2 > x1 ? w : 0; y2 = y2 + k * (nx - x2); x2 = nx; }
-      if (x2 !== x1 && (ext.includes('left') || ext.includes('both'))) { const k = (y2 - y1) / (x2 - x1); const nx = x1 < x2 ? 0 : w; y1 = y1 + k * (nx - x1); x1 = nx; }
+      const sg = seg(l); if (!sg) continue;
+      const [x1, y1, x2, y2] = sg;
       g.strokeStyle = l.color || '#2962ff'; g.lineWidth = l.width || 1; g.setLineDash(dash(l.style, g.lineWidth));
       g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); g.setLineDash([]);
     }

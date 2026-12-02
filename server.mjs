@@ -1338,8 +1338,9 @@ function normalize(ctx, bars) {
   const out = {
     title: ind.title || 'Script', overlay, declaration: isStrategy ? 'strategy' : 'indicator',
     series: [], fills: [], hlines: [], markers: [], bg: [], barcolors: [],
-    labels: [], lines: [], boxes: [], tables: [], strategy: null, warnings: [...(ctx.warnings || [])],
+    labels: [], lines: [], boxes: [], tables: [], candles: [], polylines: [], linefills: [], strategy: null, warnings: [...(ctx.warnings || [])],
   };
+  const EXT = { n: 'none', r: 'right', l: 'left', b: 'both' }, ext = e => EXT[e] || e || 'none'; // PineTS keeps extend.* as its one-letter code
   for (const [key, plot] of Object.entries(P)) {
     const o = plot.options || {};
     const style = String(o.style || '');
@@ -1351,12 +1352,12 @@ function normalize(ctx, bars) {
       continue;
     }
     if (key === '__lines__') {
-      out.lines = lastDrawState(plot).map(l => ({ li1: xmap(l.x1, l.xloc), y1: l.y1, li2: xmap(l.x2, l.xloc), y2: l.y2, extend: l.extend, color: l.color, style: l.style, width: l.width }))
+      out.lines = lastDrawState(plot).map(l => ({ li1: xmap(l.x1, l.xloc), y1: l.y1, li2: xmap(l.x2, l.xloc), y2: l.y2, extend: ext(l.extend), color: l.color, style: l.style, width: l.width }))
         .filter(l => l.li1 !== null && l.li2 !== null && isNum(l.y1) && isNum(l.y2));
       continue;
     }
     if (key === '__boxes__') {
-      out.boxes = lastDrawState(plot).map(b => ({ li1: xmap(b.left, b.xloc), top: b.top, li2: xmap(b.right, b.xloc), bottom: b.bottom, extend: b.extend, border_color: b.border_color, border_width: b.border_width, border_style: b.border_style, bgcolor: b.bgcolor, text: b.text, text_color: b.text_color }))
+      out.boxes = lastDrawState(plot).map(b => ({ li1: xmap(b.left, b.xloc), top: b.top, li2: xmap(b.right, b.xloc), bottom: b.bottom, extend: ext(b.extend), border_color: b.border_color, border_width: b.border_width, border_style: b.border_style, bgcolor: b.bgcolor, text: b.text, text_color: b.text_color }))
         .filter(b => b.li1 !== null && b.li2 !== null && isNum(b.top) && isNum(b.bottom));
       continue;
     }
@@ -1366,7 +1367,26 @@ function normalize(ctx, bars) {
         cells: (t.cells || []).map(row => (row || []).map(c => c ? { text: String(c.text ?? ''), text_color: c.text_color, bgcolor: c.bgcolor, text_size: c.text_size, text_halign: c.text_halign, text_valign: c.text_valign, width: c.width, height: c.height, merged: !!c._merged && !!c._merge_parent } : null)) }));
       continue;
     }
-    if (key === '__linefills__' || key === '__polylines__') continue; // not rendered in MVP
+    if (key === '__polylines__') {
+      out.polylines = lastDrawState(plot).map(p => ({
+        points: (p.points || []).map(q => ({ li: (p.xloc === 'bt' || p.xloc === 'bar_time') ? xmap(q.time, 'bt') : xmap(q.index, 'bi'), y: q.price })).filter(q => q.li !== null && isNum(q.y)),
+        color: p.line_color || '#2962FF', fill: p.fill_color || null, width: p.line_width || 1, style: p.line_style, closed: !!p.closed, curved: !!p.curved,
+      })).filter(p => p.points.length >= 2);
+      continue;
+    }
+    if (key === '__linefills__') {
+      const side = l => ({ li1: xmap(l.x1, l.xloc), y1: l.y1, li2: xmap(l.x2, l.xloc), y2: l.y2, extend: ext(l.extend) });
+      out.linefills = lastDrawState(plot).filter(f => f.line1 && f.line2 && !f.line1._deleted && !f.line2._deleted)
+        .map(f => ({ a: side(f.line1), b: side(f.line2), color: f.color || '#2962FF33' }))
+        .filter(f => [f.a.li1, f.a.li2, f.b.li1, f.b.li2].every(v => v !== null) && [f.a.y1, f.a.y2, f.b.y1, f.b.y2].every(isNum));
+      continue;
+    }
+    if (style === 'candle' || style === 'bar') { // plotcandle / plotbar: value = [open, high, low, close]
+      out.candles.push({ title: key, bars: style === 'bar', pane: (o.overlay === true || overlay) ? 0 : 1, color: o.color || null,
+        data: data.map(d => { const v = Array.isArray(d.value) ? d.value : null, k = d.options || {};
+          return v && v.length >= 4 && v.every(isNum) ? { t: sec(d.time), o: v[0], h: v[1], l: v[2], c: v[3], col: k.color || o.color || null, wick: k.wickcolor || o.wickcolor || null, border: k.bordercolor || o.bordercolor || null } : { t: sec(d.time), o: null }; }) });
+      continue;
+    }
 
     if (style === 'hline') {
       const v = data.find(d => isNum(d.value));
@@ -1437,6 +1457,8 @@ function normalize(ctx, bars) {
   for (const l of out.labels) { l.t = liToT(l.li); delete l.li; }
   for (const l of out.lines) { l.t1 = liToT(l.li1); l.t2 = liToT(l.li2); delete l.li1; delete l.li2; }
   for (const b of out.boxes) { b.t1 = liToT(b.li1); b.t2 = liToT(b.li2); delete b.li1; delete b.li2; }
+  for (const p of out.polylines) for (const q of p.points) { q.t = liToT(q.li); delete q.li; }
+  for (const f of out.linefills) for (const s of [f.a, f.b]) { s.t1 = liToT(s.li1); s.t2 = liToT(s.li2); delete s.li1; delete s.li2; }
   // Strategy
   const S = ctx.strategy;
   if (isStrategy && S && Array.isArray(S.closedtrades)) {
@@ -1530,6 +1552,9 @@ function summarizeForAgent(res) {
   if (res.labels.length) lines.push(`labels: ${res.labels.length} (last 3 texts: ${res.labels.slice(-3).map(l => JSON.stringify(l.text)).join(', ')})`);
   if (res.lines.length) lines.push(`lines: ${res.lines.length}`);
   if (res.boxes.length) lines.push(`boxes: ${res.boxes.length}`);
+  if (res.candles && res.candles.length) lines.push(`plotcandle/plotbar: ${res.candles.map(c => `"${c.title}" ${c.data.filter(d => d.o !== null).length}/${c.data.length} bars`).join(', ')}`);
+  if (res.polylines && res.polylines.length) lines.push(`polylines: ${res.polylines.length} (points: ${res.polylines.map(p => p.points.length).join(', ')})`);
+  if (res.linefills && res.linefills.length) lines.push(`linefills: ${res.linefills.length}`);
   if (res.tables.length) lines.push(`tables: ${res.tables.length}; first table cells: ${JSON.stringify(res.tables[0].cells.map(r => r.map(c => c && c.text))).slice(0, 300)}`);
   if (res.strategy) {
     const S = res.strategy;
@@ -1538,7 +1563,7 @@ function summarizeForAgent(res) {
   if (res.inputsMeta?.length) lines.push(`inputs: ${res.inputsMeta.map(i => `${i.title || i.name}=${JSON.stringify(i.defval)}`).join(', ')}`);
   if (res.warnings?.length) lines.push(`runtime warnings: ${JSON.stringify(res.warnings).slice(0, 800)}`);
   if (res.logs?.length) lines.push(`log output (${res.logs.length}):\n${res.logs.slice(-15).map(l => `  [${l.level}] ${l.text}`).join('\n')}`);
-  if (!res.series.length && !res.markers.length && !res.labels.length && !res.lines.length && !res.boxes.length && !res.bg.length && !res.tables.length && !res.strategy)
+  if (!res.series.length && !res.markers.length && !res.labels.length && !res.lines.length && !res.boxes.length && !res.bg.length && !res.tables.length && !res.strategy && !(res.candles || []).length && !(res.polylines || []).length)
     lines.push('WARNING: script produced no visible output.');
   return lines.join('\n');
 }
@@ -1551,7 +1576,7 @@ Runtime facts (IMPORTANT):
 - Code is executed by PineTS (open-source Pine runtime in JS), not TradingView. Native Pine v5/v6 is supported but not 100%.
 - Always start with //@version=6 and a single indicator(...) or strategy(...) declaration. Use overlay=true for price-pane tools.
 - Call ta.* functions on every bar (global scope), never only inside if/for blocks — compute first, use later.
-- Prefer plot/plotshape/plotchar/bgcolor/hline/fill/label/line/box/table. polyline and linefill are NOT rendered by this chart.
+- Rendered: plot/plotshape/plotchar/plotarrow/plotcandle/plotbar/bgcolor/barcolor/hline/fill/label/line/box/polyline/linefill/table.
 - No lookahead: request.security must use lookahead=barmerge.lookahead_off and closed-bar values ([1]) for HTF data. Avoid repainting.
 - Expose tunable parameters via input.* with clear titles.
 - If run_pine returns an error, read it, fix the code, and call run_pine again. If a plot is entirely na or output is empty, fix it.
