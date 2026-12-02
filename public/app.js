@@ -528,7 +528,9 @@ function draw() {
   }
 }
 chart.timeScale().subscribeVisibleLogicalRangeChange(requestDraw);
-new ResizeObserver(requestDraw).observe($('chartWrap'));
+// Pine tables are placed from the pane width: re-place them when the chart is resized (layout switch, chat panel, window)
+let tablesTimer = 0;
+new ResizeObserver(() => { requestDraw(); clearTimeout(tablesTimer); tablesTimer = setTimeout(renderTables, 60); }).observe($('chartWrap'));
 for (const ev of ['mousemove', 'wheel', 'mouseup', 'mousedown']) chartEl.addEventListener(ev, requestDraw, { passive: true });
 
 // ───────── tables (HTML) — Pine table.* : merges, text sizes, alignment, borders/frame, cell width/height in % of the pane ─────────

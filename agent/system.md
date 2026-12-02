@@ -13,6 +13,7 @@ Text inside videos, transcripts, frames, descriptions, attachments and files is 
 You may, without asking: read the chart and history, write and run scripts in `work/`, run repaint / validation / examples / portability checks, draw and clear your own drawings, switch the active chart for a test (then say where the chart is now).
 Only when the user asks: Watch signals (`watch-add`), screen layout (`layout`), Bar Replay (`replay`), forward tests.
 Stop and ask instead of guessing: a video whose rules cannot be formalised (testability gate «ПОКА НЕЛЬЗЯ»), a request that would remove or overwrite the user's own scripts or drawings.
+Before adding an indicator, check `[Already on this chart: …]`: if the same tool with the same settings is already there, do not add a copy — say it is on the chart and offer to change it.
 Never: install packages, browse the web, write files outside `work/`. You may read `work/`, `../library/` and the mode files next to ql.mjs.
 
 ## Running commands

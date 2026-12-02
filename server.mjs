@@ -294,7 +294,14 @@ async function fetchMT5(symbol, interval, count) {
     if (!/^NOSYM/.test(e.message)) throw e;
     const found = await mt5Find(symbol, 8), n = symNorm(symbol), broker = MT5.info?.server || 'MT5';
     // same name in another letter case (NAS100M → NAS100m), or with a broker prefix/suffix (XAUUSD → XAUUSDm) — opened automatically
-    const auto = found.find(f => symNorm(f.name) === n) || found.find(f => { const fn = symNorm(f.name); return fn.length - n.length <= 4 && (fn.startsWith(n) || fn.endsWith(n)) && n.length >= 4; });
+    let auto = found.find(f => symNorm(f.name) === n) || found.find(f => { const fn = symNorm(f.name); return fn.length - n.length <= 4 && (fn.startsWith(n) || fn.endsWith(n)) && n.length >= 4; });
+    // a name saved with another broker's suffix (XAUUSDm after switching to a broker with XAUUSDr): same instrument, this broker's suffix
+    const base = n.replace(/(?:PRO|ECN|RAW|STD|M|R|S|P|C|Z)$/, '');
+    if (!auto && base !== n && base.length >= 6) {
+      const near = (await mt5Find(base, 8)).filter(f => { const fn = symNorm(f.name); return fn.startsWith(base) && fn.length - base.length <= 3; });
+      auto = near.find(f => symNorm(f.name) === base) || near.sort((a, b) => a.name.length - b.name.length)[0] || null;
+      if (auto) console.log(`symbol: ${symbol} is not at ${broker} → ${auto.name}`);
+    }
     if (!auto) throw new Error(found.length ? `Символа «${symbol}» у брокера ${broker} нет. Похожие: ${found.slice(0, 5).map(f => f.name).join(', ')}. Выберите нужный в поиске символа.` : `Символа «${symbol}» у брокера ${broker} нет.`);
     real = auto.name; MT5.alias.set(symbol, real);
     if (!MT5.symbols.has(real.toUpperCase())) MT5.symbols.set(real.toUpperCase(), { name: real, desc: auto.desc, digits: auto.digits, path: auto.path || '' });
@@ -811,6 +818,7 @@ async function deepBars(symbol, interval, want, brokerBars, onStatus, budgetMs =
 // No parameter is tuned here: every row is an out-of-sample run of the parameters chosen elsewhere ("works on all markets" — does it?).
 const XJOBS = new Map(); let xjobSeq = 0;
 const XC_MARKETS = ['EURUSD', 'XAUUSD', 'NAS100', 'BTCUSDT'], XC_TFS = ['5m', '15m', '1h'], XC_MAX = 16;
+const XC_ENOUGH = 10000, XC_ARCHIVE_MS = 4 * 60000, XC_CELL_MS = 90000; // broker bars that are enough for a row; archive time per job / per row
 async function resolveMarket(q) {
   const s = String(q || '').toUpperCase().trim(); if (!s) return null;
   if (CFG.mock) return { symbol: s, src: 'mock' };
@@ -849,6 +857,7 @@ function startCrosscheck(spec, onProgress) {
 }
 async function runCrosscheck(job, sp) {
   const want = Math.max(1000, Math.min(VAL_MAX_BARS, Number(sp.bars) || VAL_MAX_BARS));
+  const archiveDeadline = Date.now() + XC_ARCHIVE_MS;
   let title = '';
   for (const m of sp.markets) {
     const r = await resolveMarket(m).catch(() => null);
@@ -857,9 +866,14 @@ async function runCrosscheck(job, sp) {
       try {
         if (!r) throw new Error('нет у брокера (и это не крипта с Binance)');
         let bars = r.src === 'archive' ? [] : closedBars(await getBars(r.symbol, tf, want, true, VAL_MAX_BARS), tf);
-        if (r.src !== 'binance' && r.src !== 'mock' && bars.length < want * 0.9) {
-          try { const deep = await deepBars(r.symbol, tf, want, bars, sp.onStatus); if (deep) { bars = deep; row.src = 'archive'; row.note = deep.note; } }
-          catch (e) { row.deepError = e.message; }
+        // the archive is slow (minutes per symbol/TF, throttled for some IPs): a portability row only needs enough trades,
+        // so the broker's history is used as is once it has XC_ENOUGH bars, and all archive downloads of one job share XC_ARCHIVE_MS
+        const left = archiveDeadline - Date.now();
+        if (r.src !== 'binance' && r.src !== 'mock' && bars.length < want * 0.9 && (bars.length < XC_ENOUGH || r.src === 'archive')) {
+          if (left > 15000) {
+            try { const deep = await deepBars(r.symbol, tf, want, bars, sp.onStatus, Math.min(left, XC_CELL_MS)); if (deep) { bars = deep; row.src = 'archive'; row.note = deep.note; } }
+            catch (e) { row.deepError = e.message; }
+          } else row.deepError = 'archive skipped: the time limit of this check is used up';
         }
         if (bars.length < 300) throw new Error(`мало истории: ${bars.length} баров${row.deepError ? ` (архив: ${row.deepError})` : ''}`);
         const res = await runPine({ code: sp.code, symbol: r.symbol, interval: tf, inputs: sp.inputs, barsIn: bars });
@@ -1827,6 +1841,8 @@ async function agentTurnClaudeCode(body, emit) {
     ctxLines.push(`[Selected script "${body.activeScript.name}" is in work/current.pine — edit it if the request refers to it]`);
   }
   st.clientState = body.chartState && typeof body.chartState === 'object' ? body.chartState : null;
+  const onChart = st.clientState && Array.isArray(st.clientState.scripts) ? st.clientState.scripts.filter(x => x && x.name).slice(0, 20) : [];
+  if (onChart.length) ctxLines.push(`[Already on this chart: ${onChart.map(x => `${String(x.name).slice(0, 80)}${x.visible === false ? ' (hidden)' : ''}`).join('; ')}]`);
   const MODES = {
     // one line each: WHAT the user wants; HOW is in system.md / the mode files (one place, not repeated here)
     look: 'chart analysis',
