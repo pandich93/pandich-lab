@@ -328,7 +328,7 @@ async function runAll() {
 function seriesFor(sp, paneIndex) {
   const st = String(sp.style || '');
   const clear = isClear(sp.color) && sp.data.every(d => !d.c || isClear(d.c)); // e.g. plot(x, color = color.new(black, 100)) used only for fill()
-  const base = { title: clear ? '' : sp.title, color: sp.color, priceLineVisible: false, lastValueVisible: !clear, crosshairMarkerVisible: !clear };
+  const base = { title: clear || sp.noScale ? '' : sp.title, color: sp.color, priceLineVisible: false, lastValueVisible: !clear && !sp.noScale, crosshairMarkerVisible: !clear };
   let ser;
   if (st.includes('histogram') || st.includes('columns')) ser = chart.addSeries(LWC.HistogramSeries, { ...base, base: 0 }, paneIndex);
   else if (st.includes('area')) ser = chart.addSeries(LWC.AreaSeries, { ...base, lineColor: sp.color, topColor: sp.color + '55', bottomColor: 'rgba(0,0,0,0)', lineWidth: Math.min(4, sp.linewidth || 1) }, paneIndex);
@@ -399,8 +399,8 @@ function renderAll() {
     s._series = {};
     if (!s.visible || !s.result) continue;
     const R = s.result;
-    const subPane = R.series.some(x => x.pane !== 0) || (R.candles || []).some(x => x.pane !== 0) || (!R.overlay && R.hlines.length) ? nextPane++ : null;
-    R.series.forEach((sp0, i) => { const sp = styledPlot(s, sp0, i); if (sp) s._series[sp.title] = { api: seriesFor(sp, sp.pane === 0 ? 0 : subPane), pane: sp.pane === 0 ? 0 : subPane }; });
+    const subPane = R.series.some(x => x.pane !== 0 && !x.hidden) || (R.candles || []).some(x => x.pane !== 0) || (!R.overlay && R.hlines.length) ? nextPane++ : null;
+    R.series.forEach((sp0, i) => { const sp = sp0.hidden ? null : styledPlot(s, sp0, i); if (sp) s._series[sp.title] = { api: seriesFor(sp, sp.pane === 0 ? 0 : subPane), pane: sp.pane === 0 ? 0 : subPane }; });
     for (const cs of R.candles || []) s._series[cs.title] = { api: candleSeriesFor(cs, cs.pane === 0 ? 0 : subPane), pane: cs.pane === 0 ? 0 : subPane };
     for (const h of R.hlines) {
       let host = R.overlay ? candles : (Object.values(s._series).find(x => x.pane === subPane) || {}).api;

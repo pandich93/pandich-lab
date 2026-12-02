@@ -105,6 +105,11 @@ export const CASES = [
   { name: 'linefill', group: 'draw', code: ind('if barstate.islast\n    l1 = line.new(bar_index - 30, high, bar_index, high)\n    l2 = line.new(bar_index - 30, low, bar_index, low)\n    linefill.new(l1, l2, color.new(color.blue, 70))'),
     check: res => { const f = (res.linefills || [])[0]; return ok(f && [f.a.t1, f.a.t2, f.b.t1, f.b.t2, f.a.y1, f.b.y1].every(Number.isFinite) && f.a.y1 > f.b.y1 && f.color, f ? `linefill between lines at ${f.a.y1.toFixed(2)} and ${f.b.y1.toFixed(2)}, color ${f.color}` : 'not in result (not rendered)'); } },
 
+  { name: 'plot display = data_window / none', group: 'draw', code: ind('plot(close, "price")\nplot(-100, "dw", display = display.data_window)\nplot(-200, "none", display = display.none)\nplot(close, "noscale", display = display.all - display.price_scale)\nplotshape(true, "dwshape", display = display.data_window)\nbgcolor(color.red, display = display.none)'),
+    check: res => { const by = t => res.series.find(x => x.title === t) || {};
+      return ok(!by('price').hidden && by('dw').hidden && by('none').hidden && !by('noscale').hidden && by('noscale').noScale && !res.markers.length && !res.bg.length,
+        `price ${by('price').hidden ? 'hidden' : 'drawn'}, dw ${by('dw').hidden ? 'hidden' : 'DRAWN'}, none ${by('none').hidden ? 'hidden' : 'DRAWN'}, noscale label ${by('noscale').noScale ? 'off' : 'ON'}, shapes ${res.markers.length}, bg ${res.bg.length}`); } },
+
   // ── strategy ──
   { name: 'strategy entries = crossovers', group: 'strategy', code: strat('f = ta.ema(close, 9)\ns = ta.ema(close, 21)\nif ta.crossover(f, s)\n    strategy.entry("L", strategy.long)\nif ta.crossunder(f, s)\n    strategy.close("L")'),
     check: (res, bars) => { const S = res.strategy; if (!S) return [false, 'no strategy']; const want = R.crossCount(R.ema(C(bars), 9), R.ema(C(bars), 21)), got = S.closedtrades.length + S.opentrades.length;

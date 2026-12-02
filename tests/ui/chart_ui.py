@@ -123,6 +123,12 @@ async def main():
             px = await pg.evaluate("""() => { const c = document.getElementById('overlay'), g = c.getContext('2d'); const d = g.getImageData(0, 0, c.width, c.height).data; let y = 0, b = 0;
               for (let i = 0; i < d.length; i += 4) { if (d[i] > 200 && d[i + 1] > 200 && d[i + 2] < 80) y++; if (d[i + 2] > 120 && d[i] < 90 && d[i + 3] > 0) b++; } return { yellow: y, blue: b }; }""")
             check('polyline and linefill are drawn', px['yellow'] > 50 and px['blue'] > 500, json.dumps(px))
+            # plots with display = data_window must not be drawn or stretch the price scale (Pandich Scalper case)
+            DW = '//@version=6\nindicator("DW probe", overlay = true)\nplot(-111.57, "pips", display = display.data_window)\nplot(0, "flag", display = display.data_window)\n'
+            await pg.evaluate("async c => { const A = QLApp; const s = { id: A.newId(), name: 'x', code: c, visible: true, inputs: {} }; A.S.scripts.push(s); await A.runScript(s); A.renderAll(); }", DW)
+            await pg.wait_for_timeout(800)
+            rng = await pg.evaluate("(() => { const r = QLApp.candles.priceScale().getVisibleRange(); const lo = Math.min(...QLApp.S.bars.map(b => b.low)); return { from: r && r.from, lowest: lo }; })()")
+            check('display.data_window plots do not stretch the price scale', rng['from'] is not None and rng['from'] > rng['lowest'] * 0.5, json.dumps(rng))
             check('no page errors', not errs, '; '.join(errs)[:300])
             await b.close()
     finally:

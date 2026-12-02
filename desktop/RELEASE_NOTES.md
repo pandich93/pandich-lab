@@ -2,6 +2,12 @@
 
 Раздел `## <версия>` попадает на страницу релиза GitHub (workflow Desktop build). Пиши человеческим языком: что изменилось для пользователя, без названий файлов и коммитов. Сначала по-русски, затем коротко по-английски.
 
+## 0.2.35
+
+- **Служебные плоты больше не ломают график.** Плоты с `display = display.data_window` (или `display.none`) рисовались прямо на цене: шкала растягивалась до нуля, свечи сплющивались в линию. Теперь, как на TradingView, они не рисуются и не влияют на шкалу, но остаются в окне данных и работают в `fill()`. То же для `plotshape`, `bgcolor`, `barcolor`, `hline`, `fill`; `display.all - display.price_scale` убирает только подпись на шкале.
+
+English: plots with `display = display.data_window` / `display.none` are no longer drawn on the chart and no longer stretch the price scale (they stay in the data window and still work in `fill()`), same for plotshape, bgcolor, barcolor, hline and fill; `display.all - display.price_scale` hides only the price-scale label.
+
 ## 0.2.34
 
 - **На графике рисуется больше из Pine:** свечи и бары из скрипта (`plotcandle`, `plotbar`) — в своей панели или на цене, ломаные (`polyline`, в том числе сглаженные, замкнутые и с заливкой) и заливка между двумя линиями (`linefill`).

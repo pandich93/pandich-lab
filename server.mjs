@@ -1341,6 +1341,9 @@ function normalize(ctx, bars) {
     labels: [], lines: [], boxes: [], tables: [], candles: [], polylines: [], linefills: [], strategy: null, warnings: [...(ctx.warnings || [])],
   };
   const EXT = { n: 'none', r: 'right', l: 'left', b: 'both' }, ext = e => EXT[e] || e || 'none'; // PineTS keeps extend.* as its one-letter code
+  // display = display.*: PineTS gives "all", "none", "data_window", … and glues sums ("all - pane" → "data_windowstatus_lineprice_scale").
+  // Like TradingView: drawn on the chart only with all/pane; the price-scale label only with all/price_scale. Hidden plots stay in the result (data window, fill()).
+  const dispOf = o => { const d = o && o.display !== undefined && o.display !== null ? String(o.display) : 'all'; return { pane: /all|pane/.test(d), scale: /all|price_scale/.test(d) }; };
   for (const [key, plot] of Object.entries(P)) {
     const o = plot.options || {};
     const style = String(o.style || '');
@@ -1388,24 +1391,30 @@ function normalize(ctx, bars) {
       continue;
     }
 
+    const dsp = dispOf(o);
     if (style === 'hline') {
+      if (!dsp.pane) continue;
       const v = data.find(d => isNum(d.value));
       if (v) out.hlines.push({ title: key, price: v.value, color: o.color || '#787B86' });
       continue;
     }
     if (style === 'background') {
+      if (!dsp.pane) continue;
       for (const d of data) { const c = d.options && d.options.color; if (d.value && c) out.bg.push({ t: sec(d.time), c }); }
       continue;
     }
     if (style === 'barcolor') {
+      if (!dsp.pane) continue;
       for (const d of data) { const c = d.options && d.options.color; if (c) out.barcolors.push({ t: sec(d.time), c }); }
       continue;
     }
     if (style === 'fill') {
+      if (!dsp.pane) continue;
       out.fills.push({ plot1: o.plot1, plot2: o.plot2, color: o.color, data: data.map(d => ({ t: sec(d.time), c: (d.options && d.options.color) || o.color })) });
       continue;
     }
     if (style === 'shape' || style === 'char') {
+      if (!dsp.pane) continue;
       const isArrow = style === 'shape' && !o.shape;
       for (const d of data) {
         const v = d.value;
@@ -1443,6 +1452,8 @@ function normalize(ctx, bars) {
       pane: (o.overlay === true || overlay) ? 0 : 1,
       data: data.map(d => ({ t: sec(d.time), v: isNum(d.value) ? d.value : null, c: (d.options && d.options.color) || null })),
     };
+    if (!dsp.pane) s.hidden = true; // data window only: not drawn, does not stretch the price scale
+    if (!dsp.scale) s.noScale = true;
     out.series.push(s);
   }
   // Drawings: logical bar index → time (sec, may be fractional / beyond last bar) so the client can place them
@@ -1543,7 +1554,7 @@ function summarizeForAgent(res) {
   for (const s of res.series) {
     const vals = s.data.map(d => d.v).filter(v => v !== null);
     const last = vals.length ? vals[vals.length - 1] : null;
-    lines.push(`plot "${s.title}" pane=${s.pane ? 'separate' : 'price'}: ${vals.length}/${s.data.length} non-na, last=${last === null ? 'na' : +last.toFixed(6)}, min=${vals.length ? +Math.min(...vals).toFixed(6) : 'na'}, max=${vals.length ? +Math.max(...vals).toFixed(6) : 'na'}`);
+    lines.push(`plot "${s.title}" ${s.hidden ? 'not drawn (display: data window / none)' : `pane=${s.pane ? 'separate' : 'price'}`}: ${vals.length}/${s.data.length} non-na, last=${last === null ? 'na' : +last.toFixed(6)}, min=${vals.length ? +Math.min(...vals).toFixed(6) : 'na'}, max=${vals.length ? +Math.max(...vals).toFixed(6) : 'na'}`);
     if (!vals.length) lines.push(`  WARNING: plot "${s.title}" is entirely na.`);
   }
   if (res.markers.length) lines.push(`shapes/markers: ${res.markers.length}`);
