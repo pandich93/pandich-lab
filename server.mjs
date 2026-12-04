@@ -165,6 +165,7 @@ function aggregate(bars, tf) {
 const MT5 = {
   proc: null, ready: false, starting: null, pending: new Map(), seq: 0, buf: '',
   symbols: new Map(), offset: 0, offsetKnown: false, info: null, error: null, lastStartTry: 0,
+  epoch: 0, change: null, // broker/account switches seen this run; change = the last one with its symbol remap
 };
 function pythonCandidates() {
   if (CFG.pythonCmd) { const parts = CFG.pythonCmd.match(/"[^"]+"|\S+/g).map(s => s.replace(/^"|"$/g, '')); return [[parts[0], parts.slice(1)]]; }
@@ -231,8 +232,14 @@ async function startMT5() {
     for (const [bin, args] of pythonCandidates()) {
       try {
         MT5.error = null;
-        const info = await spawnBridge(bin, args);
-        MT5.info = info; MT5.ready = true; MT5.error = null;
+        let info;
+        try { info = await spawnBridge(bin, args); }
+        catch (e) { // fresh terminal builds sometimes time out the first IPC handshake (-10005): one more try after a pause
+          if (!/-10005|IPC|timeout/i.test(e.message)) throw e;
+          await new Promise(r => setTimeout(r, 5000)); info = await spawnBridge(bin, args);
+        }
+        const prev = MT5.info; MT5.info = info; MT5.ready = true; MT5.error = null;
+        if (prev && info.server && (prev.server !== info.server || prev.login !== info.login)) { MT5.ready = true; await brokerChanged(prev, info); }
         applyOffset(info.offset);
         await refreshMT5Symbols();
         console.log(`MT5 bridge: ${info.company || ''} ${info.server || ''} #${info.login || ''}, ${MT5.symbols.size} symbols, server offset ${MT5.offset / 3600}h${MT5.offsetKnown ? '' : ' (not detected yet — market closed?)'}`);
@@ -254,9 +261,10 @@ function applyOffset(off) {
       for (const [k, e] of barCache) if (e.src === 'mt5') barCache.delete(k);
     }
     MT5.offset = off; MT5.offsetKnown = true;
-    try { fs.writeFileSync(f, JSON.stringify({ offset: off, at: new Date().toISOString() })); } catch { /* ignore */ }
+    try { fs.writeFileSync(f, JSON.stringify({ offset: off, at: new Date().toISOString(), server: MT5.info?.server || null })); } catch { /* ignore */ }
   } else if (!MT5.offsetKnown) {
-    try { MT5.offset = JSON.parse(fs.readFileSync(f, 'utf8')).offset; MT5.offsetKnown = true; } catch { /* keep 0 */ }
+    // market closed: reuse the last offset seen — only if it was measured on this same trade server
+    try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); if ((!j.server && !MT5.epoch) || j.server === MT5.info?.server) { MT5.offset = j.offset; MT5.offsetKnown = true; } } catch { /* keep 0 */ }
   }
 }
 async function refreshMT5Symbols() {
@@ -267,6 +275,82 @@ setInterval(async () => {
   if (!MT5.ready) return;
   try { await refreshMT5Symbols(); const o = await mt5Call('offset'); applyOffset(o.offset); } catch { /* bridge will restart on next use */ }
 }, 60000);
+// the user can switch the terminal to another account / broker at any moment: the Python API has no event for it, so poll
+setInterval(async () => {
+  if (!MT5.ready || MT5.switching) return;
+  try {
+    const a = await mt5Call('account', {}, 10000);
+    if (!a.server || !MT5.info) return; // terminal between accounts (logging in) — wait for the next poll
+    if (a.server !== MT5.info.server || a.login !== MT5.info.login) await brokerChanged(MT5.info, { ...MT5.info, ...a });
+  } catch { /* bridge will restart on next use */ }
+}, CFG.mock ? 3600000 : (Number(process.env.QL_MT5_POLL_MS) || 30000));
+
+// ── broker / account switch: drop everything tied to the old account, move symbols to the same instrument at the new broker ──
+const brokerName = i => (i && i.server) || 'MT5';
+async function brokerChanged(prev, info) {
+  MT5.switching = true;
+  try {
+    MT5.info = { ...info, offset: undefined };
+    MT5.epoch++;
+    MT5.alias.clear(); MT5.maxbars = null;
+    for (const [k, e] of barCache) if (e.src === 'mt5') barCache.delete(k);
+    MT5.offsetKnown = false; // the new server can have another time zone: detect again, never reuse the old one
+    try { await refreshMT5Symbols(); } catch { /* next poll */ }
+    try { const o = await mt5Call('offset'); applyOffset(o.offset); } catch { /* next poll */ }
+    if (!MT5.offsetKnown) applyOffset(undefined);
+    const ch = { epoch: MT5.epoch, at: Date.now(), from: { server: prev.server, login: prev.login }, to: { server: info.server, login: info.login }, mapped: [], ambiguous: [], missing: [], forwards: [] };
+    // server-side things that name a symbol: price alerts, script signals
+    const where = new Map();
+    for (const a of AL.list) if (a.symbol) (where.get(a.symbol) || where.set(a.symbol, []).get(a.symbol)).push('alert');
+    for (const w of W.list) if (w.symbol) (where.get(w.symbol) || where.set(w.symbol, []).get(w.symbol)).push('signal');
+    for (const [sym, kinds] of where) {
+      const m = await mapSymbol(sym);
+      if (m.status === 'mapped') { applySymbolMove(sym, m.to); ch.mapped.push({ from: sym, to: m.to, where: [...new Set(kinds)] }); }
+      else if (m.status === 'ambiguous') ch.ambiguous.push({ symbol: sym, candidates: m.candidates, where: [...new Set(kinds)] });
+      else if (m.status === 'missing') ch.missing.push({ symbol: sym, where: [...new Set(kinds)] });
+    }
+    // forward tests: trades of two brokers must never mix in one journal
+    for (const t of FW.tests.values()) if (t.state === 'running' && t.src === 'mt5' && t.broker && t.broker !== info.server) {
+      t.state = 'stopped'; t.stopReason = 'broker'; t.lastError = `прерван сменой брокера: ${t.broker} → ${info.server}`; fwSave(t); ch.forwards.push(t.name);
+    }
+    MT5.change = ch;
+    console.log(`MT5: account changed ${brokerName(prev)} #…${String(prev.login || '').slice(-3)} → ${brokerName(info)} #…${String(info.login || '').slice(-3)}; caches cleared; moved ${ch.mapped.map(x => `${x.from}→${x.to}`).join(', ') || 'nothing'}${ch.ambiguous.length ? `; ask: ${ch.ambiguous.map(x => x.symbol).join(', ')}` : ''}${ch.forwards.length ? `; forward tests stopped: ${ch.forwards.length}` : ''}`);
+    return ch;
+  } finally { MT5.switching = false; }
+}
+// one symbol → the same instrument at the current broker. Never guesses between several real candidates.
+async function mapSymbol(sym) {
+  const S = String(sym || '').toUpperCase(); if (!S) return { symbol: sym, status: 'missing' };
+  if (MT5.symbols.has(S)) return { symbol: sym, status: 'same', to: MT5.symbols.get(S).name };
+  if (MT5.alias.has(S)) return { symbol: sym, status: 'mapped', to: MT5.alias.get(S) };
+  if (CRYPTO_RE.test(S)) return { symbol: sym, status: 'same', to: S }; // Binance pair, not a broker symbol
+  if (!MT5.ready) return { symbol: sym, status: 'missing' };
+  const n = symNorm(S), base = n.replace(/(?:PRO|ECN|RAW|STD|M|R|S|P|C|Z)$/, '').length >= 6 ? n.replace(/(?:PRO|ECN|RAW|STD|M|R|S|P|C|Z)$/, '') : n;
+  const pool = new Map();
+  for (const f of [...await mt5Find(S, 20), ...(base !== n ? await mt5Find(base, 20) : [])]) pool.set(f.name, f);
+  const all = [...pool.values()];
+  const exact = all.filter(f => symNorm(f.name) === n);
+  if (exact.length === 1) return { symbol: sym, status: 'mapped', to: exact[0].name };
+  const group = SYM_ALIASES.find(g => g.includes(base)) || [base];
+  const near = all.filter(f => { const fn = symNorm(f.name); return group.some(b => fn === b || ((fn.startsWith(b) || fn.endsWith(b)) && fn.length - b.length <= 4 && b.length >= 4)); });
+  if (!near.length) return { symbol: sym, status: 'missing' };
+  const vis = near.filter(f => f.visible);
+  if (near.length === 1) return { symbol: sym, status: 'mapped', to: near[0].name };
+  if (vis.length === 1) return { symbol: sym, status: 'mapped', to: vis[0].name }; // the one the user keeps in Market Watch
+  const cands = near.sort((a, b) => (b.visible - a.visible) || a.name.length - b.name.length).slice(0, 8).map(f => ({ name: f.name, desc: f.desc || '', visible: !!f.visible }));
+  return { symbol: sym, status: 'ambiguous', candidates: cands };
+}
+// the user's (or the auto) choice: remember it and move server-side items
+function applySymbolMove(from, to) {
+  const F = String(from).toUpperCase(), Tn = String(to);
+  MT5.alias.set(F, Tn);
+  let a = 0, w = 0;
+  for (const x of AL.list) if (x.symbol === F || x.symbol === from) { x.symbol = Tn.toUpperCase(); a++; }
+  for (const x of W.list) if (x.symbol === F || x.symbol === from) { x.symbol = Tn.toUpperCase(); w++; }
+  if (a) saveAlerts(); if (w) saveWatches();
+  if (MT5.change) { for (const k of ['ambiguous', 'missing']) MT5.change[k] = MT5.change[k].filter(x => x.symbol !== from && x.symbol !== F); }
+  return { alerts: a, signals: w };
+}
 
 const CRYPTO_RE = /(USDT|USDC|FDUSD|BUSD|TUSD|BTC|ETH|BNB)$/;
 function sourceFor(symbol) {
@@ -306,9 +390,9 @@ async function fetchMT5(symbol, interval, count) {
     // a name saved with another broker's suffix (XAUUSDm after switching to a broker with XAUUSDr): same instrument, this broker's suffix
     const base = n.replace(/(?:PRO|ECN|RAW|STD|M|R|S|P|C|Z)$/, '');
     if (!auto && base !== n && base.length >= 6) {
-      const near = (await mt5Find(base, 8)).filter(f => { const fn = symNorm(f.name); return fn.startsWith(base) && fn.length - base.length <= 3; });
-      auto = near.find(f => symNorm(f.name) === base) || near.sort((a, b) => a.name.length - b.name.length)[0] || null;
-      if (auto) console.log(`symbol: ${symbol} is not at ${broker} → ${auto.name}`);
+      const m = await mapSymbol(symbol);
+      if (m.status === 'mapped') { auto = { name: m.to }; console.log(`symbol: ${symbol} is not at ${broker} → ${auto.name}`); }
+      else if (m.status === 'ambiguous') throw new Error(`Символа «${symbol}» у брокера ${broker} нет, похожих несколько: ${m.candidates.map(c => c.name).join(', ')}. Выберите нужный в поиске символа.`);
     }
     if (!auto) throw new Error(found.length ? `Символа «${symbol}» у брокера ${broker} нет. Похожие: ${found.slice(0, 5).map(f => f.name).join(', ')}. Выберите нужный в поиске символа.` : `Символа «${symbol}» у брокера ${broker} нет.`);
     real = auto.name; MT5.alias.set(symbol, real);
@@ -2688,6 +2772,7 @@ const STATIC = {
   '/repaint.js': ['public/repaint.js', 'text/javascript; charset=utf-8'],
   '/forward.js': ['public/forward.js', 'text/javascript; charset=utf-8'],
   '/watchlist.js': ['public/watchlist.js', 'text/javascript; charset=utf-8'],
+  '/broker.js': ['public/broker.js', 'text/javascript; charset=utf-8'],
   '/profile-core.js': ['public/profile-core.js', 'text/javascript; charset=utf-8'],
   '/profile.js': ['public/profile.js', 'text/javascript; charset=utf-8'],
   '/journal.js': ['public/journal.js', 'text/javascript; charset=utf-8'],
@@ -2786,6 +2871,24 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/symbols/find') {
       const q = url.searchParams.get('q') || '';
       return sendJSON(res, 200, { ok: true, q, items: await mt5Find(q, 20) });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/mt5/state') {
+      return sendJSON(res, 200, { ok: true, ready: MT5.ready, error: MT5.error, epoch: MT5.epoch, server: MT5.info?.server || null, login: MT5.info?.login ? '…' + String(MT5.info.login).slice(-3) : null,
+        offsetHours: MT5.offset / 3600, offsetKnown: MT5.offsetKnown, change: MT5.change });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/mt5/map') {
+      if (!localOrigin(req)) return sendJSON(res, 403, { error: 'forbidden origin' });
+      const b = await readBody(req), syms = [...new Set((Array.isArray(b.symbols) ? b.symbols : []).map(x => String(x || '').toUpperCase()).filter(Boolean))].slice(0, 60);
+      const out = []; for (const sy of syms) out.push(await mapSymbol(sy));
+      return sendJSON(res, 200, { ok: true, epoch: MT5.epoch, server: MT5.info?.server || null, items: out });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/mt5/alias') {
+      if (!localOrigin(req)) return sendJSON(res, 403, { error: 'forbidden origin' });
+      const b = await readBody(req), from = String(b.from || '').toUpperCase(), to = String(b.to || '');
+      if (!from || !to) return sendJSON(res, 200, { ok: false, error: 'нужны from и to' });
+      const ok = MT5.symbols.has(to.toUpperCase()) || (await mt5Find(to, 5)).some(f => f.name === to);
+      if (!ok) return sendJSON(res, 200, { ok: false, error: `Символа «${to}» у брокера ${brokerName(MT5.info)} нет` });
+      return sendJSON(res, 200, { ok: true, moved: applySymbolMove(from, to) });
     }
     if (req.method === 'GET' && url.pathname === '/api/symbols') {
       if (!MT5.ready) await startMT5();
@@ -2898,7 +3001,10 @@ const server = http.createServer(async (req, res) => {
           const b = await readBody(req);
           if (m[2] === 'delete') { FW.tests.delete(t.id); try { fs.unlinkSync(path.join(FW_DIR, `${t.id}.json`)); } catch { /* gone */ } return sendJSON(res, 200, { ok: true }); }
           if (m[2] === 'stop') t.state = 'stopped';
-          if (m[2] === 'resume') t.state = 'running';
+          if (m[2] === 'resume') {
+            if (t.src === 'mt5' && t.broker && MT5.info?.server && t.broker !== MT5.info.server) return sendJSON(res, 200, { ok: false, error: `Тест начат у брокера ${t.broker}, сейчас подключён ${MT5.info.server}. Сделки разных брокеров не смешиваются: вернитесь на ${t.broker} в MT5 или запустите новый форвард-тест.` });
+            t.state = 'running'; t.stopReason = null;
+          }
           if (m[2] === 'telegram') t.telegram = !!b.on;
           fwSave(t); return sendJSON(res, 200, { ok: true, test: fwView(t, true) });
         }

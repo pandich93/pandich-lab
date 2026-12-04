@@ -40,6 +40,8 @@
   }
   window.addEventListener('ql:render', () => drawLines());
   window.addEventListener('ql:alerts', () => { loadAlerts().then(render); });
+  // broker switch (broker.js): the same instrument under the new broker's name
+  window.addEventListener('ql:symmove', e => { const { from, to } = e.detail || {}; if (!from || !to) return; list = [...new Set(list.map(x => (x.toUpperCase() === from.toUpperCase() ? to.toUpperCase() : x)))]; saveList(); quotes = {}; loadAlerts().then(() => loadQuotes()).then(render); });
 
   // ───────── panel ─────────
   window.addEventListener('ql:panel', e => { if (e.detail.id === 'wl') mount(e.detail.body); });

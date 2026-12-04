@@ -957,3 +957,12 @@ body.embed .rp-bar .rp-lbl, body.embed .rp-bar .rp-sep{display:none}
 .checks-card .ck-ok{color:var(--green,#26a69a)}.checks-card .ck-bad{color:var(--red,#ef5350)}.checks-card .ck-mid{color:#f5a524}
 /* a destructive button armed by the first click */
 .armed{background:var(--red,#ef5350)!important;color:#fff!important;border-color:transparent!important}
+
+/* broker switch */
+.bk-hint{font-size:12px;margin:4px 0 10px}
+.bk-row{display:flex;flex-direction:column;gap:6px;padding:8px 0;border-top:1px solid var(--line)}
+.bk-cands{display:flex;flex-wrap:wrap;gap:6px}
+.bk-c.on,.bk-skip.on{border-color:#2962ff;background:rgba(41,98,255,.18)}
+#mt5Re{margin-left:4px;color:var(--muted)}
+#mt5Re.spin svg{animation:bkspin 1s linear infinite}
+@keyframes bkspin{to{transform:rotate(360deg)}}

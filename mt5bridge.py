@@ -6,6 +6,7 @@ Protocol: one JSON object per line on stdin  -> one JSON object per line on stdo
   {"id": 3, "cmd": "rates", "symbol": "XAUUSD", "tf": "15m", "count": 1500}
   {"id": 4, "cmd": "info", "symbol": "XAUUSD"}
   {"id": 5, "cmd": "find", "terms": ["NAS", "NAS100", "USTEC"], "limit": 20}  -> all broker symbols matching (not only Market Watch)
+  {"id": 6, "cmd": "account"}  -> {server, login, company, connected}: the account the terminal is on now
 Times are returned exactly as MT5 gives them (trade-server time, seconds); the Node side
 converts to UTC with the detected offset. This script never sends trade requests.
 """
@@ -86,6 +87,16 @@ def handle(req):
         })
     if cmd == "offset":
         return ok(i, {"offset": detect_offset()})
+    if cmd == "account":
+        # which trading account the terminal is on right now (the user can switch accounts/brokers in MT5 at any time)
+        ti = mt5.terminal_info()
+        ai = mt5.account_info()
+        return ok(i, {
+            "server": ai.server if ai else None,
+            "login": ai.login if ai else None,
+            "company": ai.company if ai else None,
+            "connected": bool(ti.connected) if ti else False,
+        })
     if cmd == "symbols":
         out = []
         for s in mt5.symbols_get() or []:
