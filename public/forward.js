@@ -76,6 +76,7 @@
   const fmtCheck = (c, v) => {
     if (v === null || v === undefined) return '—';
     if (c.key === 'win') return pct(v);
+    if (c.key === 'trl') return typeof v === 'number' ? String(Math.round(v)) : String(v);
     if (c.key === 'freq' || c.key === 'streak' || c.key === 'repaint') return String(Math.round(v * 10) / 10);
     return f(v);
   };

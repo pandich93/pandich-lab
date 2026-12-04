@@ -27,6 +27,9 @@ const ICON = {
   channel: I('<path d="M2 12L12 2M6 16L16 6"/>'),
   fib_retr: I('<path d="M2 3h14M2 7h14M2 10.5h14M2 15h14"/>'),
   fib_ext: I('<path d="M2 15l4-8 4 5M9 4h7M9 8h7M9 12h7"/>'),
+  pitchfork: I('<path d="M2 10l6-1M8 4l8 0M8 9l8 0M8 14l8 0M8 4v10"/>'),
+  schiff_pf: I('<path d="M2 12l6-3M8 4l8-1M8 9l8-1M8 14l8-1M8 4v10"/>'),
+  mschiff_pf: I('<path d="M4 11l4-2M8 4l8-2M8 9l8-2M8 14l8-2M8 4v10"/>'),
   fib_channel: I('<path d="M2 10L10 2M4 13l8-8M6 16l10-10"/>'),
   fib_time: I('<path d="M3 2v14M5 2v14M8 2v14M13 2v14"/>'),
   fib_fan: I('<path d="M2 16L16 2M2 16L16 7M2 16l14-3"/>'),
@@ -79,6 +82,7 @@ const TOOLS = [
   ['trend', 'Линия тренда', 'lines', 2], ['ray', 'Луч', 'lines', 2], ['extended', 'Продолженная линия', 'lines', 2], ['arrow', 'Стрелка', 'lines', 2],
   ['hline', 'Горизонтальная линия', 'lines', 1], ['hray', 'Горизонтальный луч', 'lines', 1], ['vline', 'Вертикальная линия', 'lines', 1],
   ['cross', 'Перекрестие', 'lines', 1], ['channel', 'Параллельный канал', 'lines', 3],
+  ['pitchfork', 'Вилы Эндрюса', 'lines', 3], ['schiff_pf', 'Вилы Шиффа', 'lines', 3], ['mschiff_pf', 'Модифицированные вилы Шиффа', 'lines', 3],
   ['fib_retr', 'Коррекция Фибоначчи', 'fib', 2], ['fib_ext', 'Расширение Фибоначчи по тренду', 'fib', 3], ['fib_channel', 'Канал Фибоначчи', 'fib', 3],
   ['fib_time', 'Временные зоны Фибоначчи', 'fib', 2], ['fib_fan', 'Веер Фибоначчи', 'fib', 2], ['fib_circles', 'Окружности Фибоначчи', 'fib', 2],
   ['gann_box', 'Коробка Ганна', 'gann', 2], ['gann_fan', 'Веер Ганна', 'gann', 2],
@@ -92,7 +96,8 @@ const TOOLS = [
   ['vp_range', 'Профиль объёма в диапазоне', 'volume', 2], ['vp_anchor', 'Профиль объёма с привязкой', 'volume', 1], ['avwap', 'VWAP с привязкой', 'volume', 1],
 ].map(([id, name, group, n]) => ({ id, name, group, n }));
 const TOOL = Object.fromEntries(TOOLS.map(t => [t.id, t]));
-const FILLABLE = new Set(['rect', 'ellipse', 'triangle', 'channel', 'fib_retr', 'fib_ext', 'gann_box', 'xabcd']);
+const FILLABLE = new Set(['rect', 'ellipse', 'triangle', 'channel', 'fib_retr', 'fib_ext', 'gann_box', 'xabcd', 'pitchfork', 'schiff_pf', 'mschiff_pf']);
+const PITCHFORKS = new Set(['pitchfork', 'schiff_pf', 'mschiff_pf']);
 const TEXTUAL = new Set(['text', 'callout', 'flag', 'trend', 'hline', 'rect']);
 const DEFAULT_COLOR = { vp_range: '#F23645', vp_anchor: '#F23645', avwap: '#2962FF', long: '#089981', short: '#F23645', price_range: '#2962FF', date_range: '#2962FF', dp_range: '#2962FF', text: '#E0E3EB', flag: '#F23645', callout: '#2962FF', price_label: '#2962FF' };
 
@@ -109,6 +114,9 @@ const FIB_DEFAULTS = {
   fib_circles: lv([[0.236, '#F23645'], [0.382, '#FF9800'], [0.5, '#4CAF50'], [0.618, '#089981'], [0.786, '#00BCD4'], [1, '#787B86'], [1.618, '#2962FF']]),
   fib_time: FIB_SEQ.map((v, i) => ({ v, c: FIB_RETR[i % FIB_RETR.length][1], on: true })),
 };
+// pitchforks: level k = a line parallel to the median through mid ± k·(P2 − mid); 1 = the tines through P2 / P3
+const PF_LEVELS = [...lv([[0.5, '#2962FF'], [1, '#2962FF']]), ...lv([[0.25, '#F23645'], [0.382, '#FF9800'], [0.618, '#4CAF50'], [0.75, '#00BCD4'], [1.5, '#9C27B0'], [1.75, '#E91E63'], [2, '#787B86']], false)].sort((a, b) => a.v - b.v);
+for (const t of ['pitchfork', 'schiff_pf', 'mschiff_pf']) FIB_DEFAULTS[t] = PF_LEVELS;
 const LEVELED = new Set(Object.keys(FIB_DEFAULTS));
 const defLevels = type => (FIB_DEFAULTS[type] || []).map(l => ({ ...l }));
 function levelsOf(d) {
@@ -362,6 +370,29 @@ function render(d, P, g, selected) {
       g.line(a.x, a.y + dy, b.x, b.y + dy, col, lw, dash);
       g.line(a.x, a.y + dy / 2, b.x, b.y + dy / 2, col, 1, 'dashed');
       if (fillA(0.12)) g.poly([{ x: a.x, y: a.y }, { x: b.x, y: b.y }, { x: b.x, y: b.y + dy }, { x: a.x, y: a.y + dy }], fillA(0.12), null);
+      break;
+    }
+    case 'pitchfork': case 'schiff_pf': case 'mschiff_pf': {
+      if (P.length < 2) break;
+      const [a, b] = P; g.line(a.x, a.y, b.x, b.y, col, 1, 'dashed');
+      if (P.length < 3) break;
+      const c = P[2], m = { x: (b.x + c.x) / 2, y: (b.y + c.y) / 2 }; g.line(b.x, b.y, c.x, c.y, col, lw, dash);
+      // origin of the median: Andrews — the pivot; Schiff — pivot moved halfway to P2 in price; modified Schiff — halfway in time and price
+      const o = type === 'pitchfork' ? a : type === 'schiff_pf' ? { x: a.x, y: (a.y + b.y) / 2 } : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const vx = m.x - o.x, vy = m.y - o.y, hx = c.x - m.x, hy = c.y - m.y; if (Math.hypot(vx, vy) < 1) break;
+      const ray = (x, y) => g.ext(x, y, x + vx, y + vy, false, true);
+      g.line(...ray(o.x, o.y), col, lw, dash); // median
+      const fa = s.fillAlpha ?? 0.08, L = levelsOf(d);
+      for (const sg of [-1, 1]) {
+        let prev = null;
+        for (const [k, c2] of L) {
+          const sx = m.x + sg * k * hx, sy = m.y + sg * k * hy, seg = ray(sx, sy);
+          if (s.fill !== false && fa > 0) { const q = prev || [m.x, m.y, ...ray(m.x, m.y).slice(2)]; g.poly([{ x: q[0], y: q[1] }, { x: q[2], y: q[3] }, { x: seg[2], y: seg[3] }, { x: sx, y: sy }], alpha(c2, fa), null); g.segs.splice(-4); }
+          g.line(...seg, c2, k === 1 ? lw : 1, k === 1 ? dash : 'dashed');
+          if (s.showLevels !== false && k !== 1) g.label(String(k), sx, sy, { tc: c2, align: 'right', pad: 1 });
+          prev = seg;
+        }
+      }
       break;
     }
     case 'fib_retr': {

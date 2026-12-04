@@ -1,7 +1,7 @@
 // Pandich Lab — local charting workbench: chart + AI agent that writes Pine v6 and runs it via PineTS.
 // Run:  set ANTHROPIC_API_KEY=sk-ant-...   then   node server.mjs   → http://localhost:3777
 import http from 'node:http';
-import { commandIndex } from './agent/commands.mjs';
+import { commandIndex, skillMd } from './agent/commands.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ import os from 'node:os';
 import { PineTS, Indicator, BaseProvider } from 'pinets';
 import { buildReport, tradeCost, pnlScale, metrics as valMetrics } from './validate.mjs';
 import { baseline as fwBaseline, compare as fwCompare, summarizeForward, RULES as FW_RULES } from './forward.mjs';
-import { makeRepaintTracker, lintRepaint, summarizeRepaint } from './repaint.mjs';
+import { makeRepaintTracker, lintRepaint, summarizeRepaint, compareWarmup } from './repaint.mjs';
 import { archiveInstrument, archiveBars, archiveRange } from './history.mjs';
 import { createRequire } from 'node:module';
 const PCore = createRequire(import.meta.url)('./public/profile-core.js'); // Market Profile (shared with the chart)
@@ -44,6 +44,14 @@ if (HOME !== __dirname) { // agent workspace lives in HOME; refresh the shipped 
     } catch (e) { console.error(`copy agent/${f}: ${e.message}`); }
   }
   try { fs.cpSync(path.join(__dirname, 'library'), path.join(HOME, 'library'), { recursive: true, force: true }); } catch (e) { console.error(`copy library: ${e.message}`); }
+}
+
+// SKILL.md for external agents (Claude Code/Codex on this PC) — generated from agent/commands.mjs, local only
+function writeSkill(port) {
+  try {
+    const dir = path.join(HOME, 'agent', 'skills', 'pandich-lab'); fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), skillMd({ ql: path.join(HOME, 'agent', 'ql.mjs'), port }));
+  } catch (e) { console.error(`write SKILL.md: ${e.message}`); }
 }
 
 // ───────────────────────── CONFIG (single block) ─────────────────────────
@@ -1053,7 +1061,7 @@ function summarizeExamples(rep) {
 }
 
 // ───────── REPAINT CHECK: whole history vs bar-by-bar prefixes of the same closed bars ─────────
-const RP_MAX_CHECK = 500, RP_MAX_HIST = 5000;
+const RP_MAX_CHECK = 500, RP_MAX_HIST = 5000, WARMUP_BARS = 20000; // warm-up check: longer history that the validation uses
 const RJOBS = new Map(); let rjobSeq = 0;
 function startRepaint(spec, onProgress) {
   const code = String(spec.code || '');
@@ -1075,7 +1083,7 @@ async function runRepaint(job, spec) {
   if (bars.length && bars[bars.length - 1].openTime + tfMs > Date.now()) bars = bars.slice(0, -1); // closed bars only
   if (bars.length < check + 50) throw new Error(`Мало истории: ${bars.length} баров`);
   const start = bars.length - check;
-  job.total = check + 1;
+  job.total = check + 2;
   const full = await runPine({ code, symbol, interval, inputs, barsIn: bars, keepCtx: true });
   job.done = 1; job.onProgress && job.onProgress(job);
   const tr = makeRepaintTracker({ bars, start, full });
@@ -1086,8 +1094,21 @@ async function runRepaint(job, spec) {
     job.done = i - start + 2;
     if (job.onProgress && (i % 5 === 0 || i === bars.length - 1)) job.onProgress(job);
   }
+  // warm-up: the same script on a longer history that ends at the same bar (as the validation sees it) vs the chart's history
+  let warmup = null;
+  try {
+    const want = Math.min(WARMUP_BARS, Math.max(bars.length * 4, 6000)), lastT = bars[bars.length - 1].openTime;
+    const longAll = await getBars(symbol, interval, want, true, VAL_MAX_BARS);
+    const longBars = longAll.filter(b => b.openTime <= lastT);
+    if (longBars.length >= bars.length + 500 && longBars[longBars.length - 1].openTime === lastT) {
+      const long = await runPine({ code, symbol, interval, inputs, barsIn: longBars });
+      warmup = compareWarmup({ short: full, long, times: bars.slice(start).map(b => Math.floor(b.openTime / 1000)), shortBars: bars.length, longBars: longBars.length });
+    }
+  } catch (e) { console.log(`repaint: warm-up check skipped: ${e.message}`); }
+  job.done = job.total; job.onProgress && job.onProgress(job);
   const src = bars.src || sourceFor(symbol);
-  job.report = tr.finish({ title: full.title, symbol, interval, src, declaration: full.declaration, lint: lintRepaint(code), inputs: inputs || {}, ms: Date.now() - job.startedAt, at: new Date().toISOString() });
+  job.report = tr.finish({ title: full.title, symbol, interval, src, declaration: full.declaration, lint: lintRepaint(code), inputs: inputs || {}, warmup, ms: Date.now() - job.startedAt, at: new Date().toISOString() });
+  if (warmup && !warmup.ok && job.report.verdict.code !== 'error') job.report.verdict = { ...job.report.verdict, text: job.report.verdict.text + ' Отдельно: значения зависят от длины истории — см. «Разогрев».' };
   job.state = 'done'; job.onProgress && job.onProgress(job);
 }
 const rjobView = j => ({ id: j.id, state: j.state, done: j.done, total: j.total, error: j.error, report: j.state === 'done' ? j.report : null });
@@ -1211,8 +1232,11 @@ const TESTABLE = { yes: 'yes', not_yet: 'not_yet', no: 'no' };
 function rsIdea(x, k) {
   return { id: rsSafe(x.id) || `I${k + 1}`, name: String(x.name || x.title || `Идея ${k + 1}`).slice(0, 120), mechanism: String(x.mechanism || '').slice(0, 600), entry: String(x.entry || '').slice(0, 600),
     exit: String(x.exit || '').slice(0, 400), refute: String(x.refute || x.refutation || '').slice(0, 400), testable: TESTABLE[x.testable] || 'yes', note: String(x.note || '').slice(0, 300),
+    parent: rsSafe(x.parent), why: String(x.why || '').slice(0, 400), lessons: [],
     status: TESTABLE[x.testable] && x.testable !== 'yes' ? 'skipped' : 'planned', verdict: null, metrics: null, title: '', job: null };
 }
+// hypothesis journal (RD-Agent(Q)-style loop: hypothesis → test → lesson → next hypothesis), every entry stamped with the shared trial count
+function rsLog(r, kind, idea, text) { (r.log ||= []).push({ at: Date.now(), kind, idea: idea || '', text: String(text || '').slice(0, 500), trials: r.trials }); if (r.log.length > 200) r.log = r.log.slice(-200); }
 // a finished validation inside a research session → store the report and the idea's key numbers
 function rsRecord(r, ideaId, job, title) {
   const it = r.ideas.find(i => i.id === ideaId); if (!it) return;
@@ -1220,21 +1244,30 @@ function rsRecord(r, ideaId, job, title) {
   try { fs.writeFileSync(path.join(RESEARCH_DIR, `${r.id}__${it.id}.json`), JSON.stringify(rep)); } catch { /* disk */ }
   it.status = 'done'; it.title = title; it.job = job.id; it.verdict = { code: rep.verdict.code, title: rep.verdict.title };
   it.metrics = { cells: rep.grid.total, trials: rep.trials, bars: rep.bars.count, regionMean: R ? R.mean : null, regionSE: R ? R.se : null, regionSize: R ? R.size : 0,
-    dsr: rep.dsr ? rep.dsr.deflated : null, dsrP: rep.dsr ? rep.dsr.prob : null, wfOOS: rep.wf.oosSharpe, wfe: rep.wf.wfe, posFolds: `${rep.wf.posFolds}/${rep.wf.n}`,
+    dsr: rep.dsr ? rep.dsr.deflated : null, dsrP: rep.dsr ? rep.dsr.prob : null, wfOOS: rep.wf.oosSharpe, wfe: rep.wf.wfe, posFolds: `${rep.wf.posFolds}/${rep.wf.n}`, pbo: rep.cpcv ? rep.cpcv.pbo : null, cpcvMedian: rep.cpcv ? rep.cpcv.pathMedian : null,
     trades: rep.center ? rep.center.n : 0, net: rep.center ? rep.center.net : null, pf: rep.center ? rep.center.pf : null, center: R ? R.center : null,
     gatesFailed: rep.gates.filter(g => g.status === 'fail').map(g => g.label), gatesWarn: rep.gates.filter(g => g.status === 'warn').map(g => g.label) };
   r.trials += job.total; r.byTitle[title] = (r.byTitle[title] || 0) + job.total;
+  rsLog(r, 'result', it.id, `${rep.verdict.title}; region Sharpe ${Number.isFinite(it.metrics.regionMean) ? it.metrics.regionMean.toFixed(2) : '—'} ± ${Number.isFinite(it.metrics.regionSE) ? it.metrics.regionSE.toFixed(2) : '—'}, +${job.total} trials`);
   rsSave(r);
 }
 function rsSummary(r) {
   const f = (x, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : '—'), L = [];
   L.push(`RESEARCH ${r.id}: "${r.goal}" on ${r.symbol} ${r.interval}; total trials across all ideas: ${r.trials}`);
-  L.push('id | idea | status | verdict | region Sharpe ± SE | deflated (p) | WF OOS Sharpe, WFE, +folds | trades centre | PF');
+  L.push('id | idea | status | verdict | region Sharpe ± SE | deflated (p) | WF OOS Sharpe, WFE, +folds | CPCV median path, PBO | trades centre | PF');
   for (const i of r.ideas) {
     const m = i.metrics || {};
-    L.push(`${i.id} | ${i.name} | ${i.status}${i.status === 'skipped' ? ` (${i.testable}${i.note ? ': ' + i.note : ''})` : ''} | ${i.verdict ? i.verdict.title : '—'} | ${f(m.regionMean)} ± ${f(m.regionSE)} | ${f(m.dsr)} (${f((m.dsrP ?? NaN) * 100, 0)}%) | ${f(m.wfOOS)}, ${f(m.wfe)}, ${m.posFolds || '—'} | ${m.trades ?? '—'} | ${f(m.pf)}`);
+    L.push(`${i.id} | ${i.name} | ${i.status}${i.status === 'skipped' ? ` (${i.testable}${i.note ? ': ' + i.note : ''})` : ''} | ${i.verdict ? i.verdict.title : '—'} | ${f(m.regionMean)} ± ${f(m.regionSE)} | ${f(m.dsr)} (${f((m.dsrP ?? NaN) * 100, 0)}%) | ${f(m.wfOOS)}, ${f(m.wfe)}, ${m.posFolds || '—'} | ${f(m.cpcvMedian)}, ${f((m.pbo ?? NaN) * 100, 0)}% | ${m.trades ?? '—'} | ${f(m.pf)}`);
     if (i.refute) L.push(`   refutation set in advance: ${i.refute}`);
   }
+  const derived = r.ideas.filter(i => i.parent);
+  if ((r.log || []).length) {
+    L.push('HYPOTHESIS JOURNAL (trials so far → entry):');
+    for (const e of r.log) L.push(`  [${e.trials}] ${e.kind}${e.idea ? ' ' + e.idea : ''}: ${e.text}`);
+    const noLesson = r.ideas.filter(i => i.status === 'done' && !(i.lessons || []).length).map(i => i.id);
+    if (noLesson.length) L.push(`  no lesson recorded yet for: ${noLesson.join(', ')} — node ql.mjs research-note <id> "<what the result says about the mechanism>"`);
+  }
+  if (derived.length) L.push(`${derived.length} idea(s) were derived from earlier results (${derived.map(i => `${i.id}←${i.parent}`).join(', ')}): they were chosen after seeing data, so treat their numbers with extra suspicion — they are in the shared trial count.`);
   const ok = r.ideas.filter(i => i.verdict && i.verdict.code === 'forward'), chk = r.ideas.filter(i => i.verdict && i.verdict.code === 'check');
   L.push(ok.length ? `Ideas with verdict FORWARD: ${ok.map(i => i.id).join(', ')}` : chk.length ? `No idea passed all gates; NEEDS CHECKS: ${chk.map(i => i.id).join(', ')}` : 'No idea shows a significant edge.');
   L.push('Report honestly: every idea shares one trial count, so do not pick a winner by in-sample numbers. The app shows the table and each report.');
@@ -1255,6 +1288,7 @@ function summarizeValidation(rep) {
     L.push(`centre set (to forward-test, NOT the max): ${JSON.stringify(R.center)} → trades ${C.n}, net ${f(C.net)}, PF ${f(C.pf)}, win ${f(C.win * 100, 0)}%, maxDD ${f(C.dd)}, Sharpe ${f(C.sharpe)}`);
     L.push(`deflated Sharpe: ${f(rep.dsr.S)} − noise ceiling ${f(rep.dsr.sr0)} = ${f(rep.dsr.deflated)} (p ${f(rep.dsr.prob * 100, 0)}%)`);
     L.push(`walk-forward: OOS Sharpe ${f(rep.wf.oosSharpe)}, WFE ${f(rep.wf.wfe)}, positive folds ${rep.wf.posFolds}/${rep.wf.n}`);
+    if (rep.cpcv && rep.cpcv.paths.length) L.push(`CPCV (6 groups, 2 test, purged): ${rep.cpcv.paths.length} out-of-sample paths, median Sharpe ${f(rep.cpcv.pathMedian)} [${f(rep.cpcv.pathMin)} … ${f(rep.cpcv.pathMax)}], ${rep.cpcv.positivePaths}/${rep.cpcv.paths.length} paths net positive; PBO ${f(rep.cpcv.pbo * 100, 0)}% for the region (picking the single best cell would give ${f(rep.cpcv.pboBest * 100, 0)}%)`);
     if (rep.mc) L.push(`Monte Carlo: P(loss) ${f(rep.mc.pLoss * 100, 1)}%, DD95 ${f(rep.mc.dd95)}; edge dies at costs ×${f(rep.costs.deathMult)}`);
   }
   L.push('gates:'); for (const g of rep.gates) L.push(`  [${g.status}] ${g.label}: ${g.value}${g.note ? ' — ' + g.note : ''}`);
@@ -1797,13 +1831,23 @@ function swings(bars, k = 5, count = 8) {
   }
   return { hi: hi.slice(-count), lo: lo.slice(-count) };
 }
+// Bar Replay cursor of the chat's chart: bars after it are cut on the server (not left to the agent). For another timeframe a bar is
+// kept only if it closed by the end of the revealed chart bar, so a forming higher-TF bar never shows its final OHLC.
+function replayCut(st, bars, interval) {
+  const u = st && st.chart && st.chart.until; if (!u) return bars;
+  const end = u * 1000 + (INTERVALS[st.chart.interval] || 60) * 1000, tf = (INTERVALS[interval] || 60) * 1000;
+  return bars.filter(b => b.openTime + tf <= end);
+}
+const replayBlocked = st => (st && st.chart && st.chart.until ? `Bar Replay is on (cursor ${isoMin(st.chart.until * 1000)} UTC): tests use bars after the cursor, so they are blocked until the user ends Replay. Tell the user; use run/context on the revealed bars meanwhile.` : null);
 async function chartContext(st) {
   const { symbol, interval, limit } = st.chart;
-  const bars = await getBars(symbol, interval, limit);
+  const bars = replayCut(st, await getBars(symbol, interval, limit), interval);
+  if (bars.length < 20) throw new Error('too few bars before the Replay cursor');
   const last = bars[bars.length - 1], d = digitsFor(symbol, last.close), f = v => (v === null || v === undefined) ? 'n/a' : (+v).toFixed(d);
   const L = [];
   L.push(`Symbol: ${symbol}  timeframe: ${interval}  source: ${sourceFor(symbol) === 'mt5' ? 'MT5 ' + (MT5.info?.server || '') : 'Binance'}`);
-  L.push(`Now (UTC): ${isoMin(Date.now())}. Loaded ${bars.length} bars from ${isoMin(bars[0].openTime)} to ${isoMin(last.openTime)} (last bar is still forming).`);
+  L.push(st.chart.until ? `BAR REPLAY: the chart is at ${isoMin(st.chart.until * 1000)} UTC; ${bars.length} revealed bars from ${isoMin(bars[0].openTime)} to ${isoMin(last.openTime)} (all closed). Nothing after this moment exists for this analysis.`
+    : `Now (UTC): ${isoMin(Date.now())}. Loaded ${bars.length} bars from ${isoMin(bars[0].openTime)} to ${isoMin(last.openTime)} (last bar is still forming).`);
   L.push(`Last price: ${f(last.close)}. ATR(14) on ${interval}: ${f(atr(bars))}.`);
   let hiB = bars[0], loB = bars[0]; for (const b of bars) { if (b.high > hiB.high) hiB = b; if (b.low < loB.low) loB = b; }
   L.push(`Range of loaded bars: high ${f(hiB.high)} @ ${isoMin(hiB.openTime)}, low ${f(loB.low)} @ ${isoMin(loB.openTime)}.`);
@@ -1836,10 +1880,10 @@ function toSec(v) {
   const n = Number(v); if (Number.isFinite(n)) return toSec(n);
   const ms = Date.parse(/Z|[+-]\d\d:?\d\d$/.test(v) ? v : String(v).replace(' ', 'T') + 'Z'); return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
 }
-const DRAW_TYPES = new Set(['hline', 'hray', 'vline', 'trend', 'ray', 'extended', 'arrow', 'rect', 'ellipse', 'fib_retr', 'price_range', 'date_range', 'text', 'price_label', 'flag', 'callout', 'long', 'short', 'channel', 'vp_range', 'vp_anchor', 'avwap']);
+const DRAW_TYPES = new Set(['hline', 'hray', 'vline', 'trend', 'ray', 'extended', 'arrow', 'rect', 'ellipse', 'fib_retr', 'price_range', 'date_range', 'text', 'price_label', 'flag', 'callout', 'long', 'short', 'channel', 'fib_ext', 'pitchfork', 'schiff_pf', 'mschiff_pf', 'vp_range', 'vp_anchor', 'avwap']);
 async function buildDrawing(st, spec) {
   if (!spec || !DRAW_TYPES.has(spec.type)) throw new Error(`type must be one of: ${[...DRAW_TYPES].join(', ')}`);
-  const bars = await getBars(st.chart.symbol, st.chart.interval, st.chart.limit);
+  const bars = replayCut(st, await getBars(st.chart.symbol, st.chart.interval, st.chart.limit), st.chart.interval);
   const n = bars.length, step = (bars[n - 1].openTime - bars[n - 2].openTime) / 1000, lastT = bars[n - 1].openTime / 1000;
   const num = (v, name) => { const x = Number(v); if (!Number.isFinite(x)) throw new Error(`${name} must be a number`); return x; };
   const t = toSec(spec.t ?? spec.time) ?? lastT;
@@ -1852,6 +1896,8 @@ async function buildDrawing(st, spec) {
     case 'callout': pts = [{ t, p: num(spec.price ?? spec.p, 'price') }, { t: toSec(spec.t2) ?? t + 8 * step, p: Number(spec.p2 ?? spec.price ?? spec.p) }]; break;
     case 'long': case 'short': pts = [{ t: t1, p: num(spec.entry, 'entry') }, { t: t2, p: num(spec.tp, 'tp') }, { t: t2, p: num(spec.sl, 'sl') }]; break;
     case 'channel': pts = [{ t: t1, p: num(spec.p1, 'p1') }, { t: t2, p: num(spec.p2, 'p2') }, { t: toSec(spec.t3) ?? t1, p: num(spec.p3, 'p3') }]; break;
+    // 3 swing points A→B→C: Fibonacci extension of AB from C; pitchforks: pivot, then the two ends of the swing
+    case 'fib_ext': case 'pitchfork': case 'schiff_pf': case 'mschiff_pf': pts = [{ t: t1, p: num(spec.p1, 'p1') }, { t: t2, p: num(spec.p2, 'p2') }, { t: toSec(spec.t3) ?? t2, p: num(spec.p3, 'p3') }]; break;
     case 'vp_range': pts = [{ t: t1, p: bars[n - 1].close }, { t: toSec(spec.t2) ?? lastT, p: bars[n - 1].close }]; break; // volume profile of the bars between t1 and t2
     case 'vp_anchor': pts = [{ t, p: bars[n - 1].close }]; break; // volume profile from t to the last bar
     case 'avwap': pts = [{ t, p: bars[n - 1].close }]; break; // anchored VWAP from t
@@ -1868,10 +1914,12 @@ async function agentTurnClaudeCode(body, emit) {
   const model = CFG.models.includes(body.model) ? body.model : CFG.defaultModel;
   const st = live.get(sid) || { ccSession: (jrLoad(sid) || {}).ccSession || null }; // a chat continued from the journal resumes its Claude Code session
   st.chart = { symbol: String(body.symbol || 'BTCUSDT').toUpperCase(), interval: normTf(body.interval) || '15m', limit: body.limit };
+  const ru = Number(body.replayUntil); if (Number.isFinite(ru) && ru > 0) st.chart.until = Math.floor(ru); // Bar Replay: Panda sees only revealed bars
   st.emit = emit; st.lastGood = null;
   live.set(sid, st);
 
   const ctxLines = [`[Chart: ${st.chart.symbol} ${st.chart.interval}, ${st.chart.limit || CFG.defaultBars} bars]`];
+  if (st.chart.until) ctxLines.push(`[Bar Replay is ON: the user trains on history up to ${isoMin(st.chart.until * 1000)} UTC. run/context/bars/draw see only bars up to that moment; tests (validate, crosscheck, repaint, examples, forward, research) are blocked until Replay ends. Do not use anything you know about prices after this moment.]`);
   if (body.activeScript && body.activeScript.code) {
     fs.writeFileSync(path.join(HOME, 'agent', 'work', 'current.pine'), String(body.activeScript.code), 'utf8');
     ctxLines.push(`[Selected script "${body.activeScript.name}" is in work/current.pine — edit it if the request refers to it]`);
@@ -2996,6 +3044,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/agent/history') {
       const b = await readBody(req); const st = liveFor(b.sid);
+      if (replayBlocked(st)) return sendJSON(res, 200, { ok: false, error: replayBlocked(st) });
       const symbol = String(b.symbol || (st && st.chart && st.chart.symbol) || '').toUpperCase(), interval = normTf(b.interval || (st && st.chart && st.chart.interval));
       const want = Math.max(1000, Math.min(VAL_MAX_BARS, Number(b.bars) || VAL_MAX_BARS));
       if (!symbol || !interval) return sendJSON(res, 200, { ok: false, error: 'usage: history <SYMBOL> <tf> [bars]' });
@@ -3031,6 +3080,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/agent/examples') {
       const b = await readBody(req); const st = liveFor(b.sid);
       if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
+      if (replayBlocked(st)) return sendJSON(res, 200, { ok: false, error: replayBlocked(st) });
       const sp = b.spec || {};
       const code = String(sp.code || (st.lastGood && st.lastGood.code) || '');
       try {
@@ -3066,6 +3116,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/agent/crosscheck') {
       const b = await readBody(req); const st = liveFor(b.sid);
       if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
+      if (replayBlocked(st)) return sendJSON(res, 200, { ok: false, error: replayBlocked(st) });
       const sp = b.spec || {};
       const code = String(sp.code || (st.lastGood && st.lastGood.code) || '');
       try {
@@ -3102,6 +3153,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/agent/validate') {
       const b = await readBody(req); const st = liveFor(b.sid);
       if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
+      if (replayBlocked(st)) return sendJSON(res, 200, { ok: false, error: replayBlocked(st) });
       const sp = b.spec || {};
       const code = String(sp.code || (st.lastGood && st.lastGood.code) || '');
       try {
@@ -3137,6 +3189,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/agent/repaint' || req.method === 'POST' && url.pathname === '/api/agent/repaint-status') {
       const b = await readBody(req); const st = liveFor(b.sid);
       if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
+      if (!url.pathname.endsWith('-status') && replayBlocked(st)) return sendJSON(res, 200, { ok: false, error: replayBlocked(st) });
       try {
         let job = url.pathname.endsWith('-status') ? RJOBS.get(String(b.id || '')) : null, code = '';
         if (url.pathname.endsWith('-status') && !job) throw new Error('unknown job id');
@@ -3209,6 +3262,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/agent/forward-start') {
       const b = await readBody(req); const st = liveFor(b.sid);
       if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
+      if (replayBlocked(st)) return sendJSON(res, 200, { ok: false, error: replayBlocked(st) });
       try {
         const code = String(b.code || (st.lastGood && st.lastGood.code) || '');
         const t = await startForward({ code, symbol: st.chart.symbol, interval: st.chart.interval, inputs: b.inputs || {}, name: b.name });
@@ -3224,23 +3278,44 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/agent/research-plan') {
       const b = await readBody(req); const st = liveFor(b.sid);
       if (!st || !st.chart) return sendJSON(res, 200, { ok: false, error: 'no active chat session' });
+      if (replayBlocked(st)) return sendJSON(res, 200, { ok: false, error: replayBlocked(st) });
       const p = b.plan || {}, ideas = Array.isArray(p.ideas) ? p.ideas : [];
       if (!ideas.length) return sendJSON(res, 200, { ok: false, error: 'plan.ideas is empty: give 3–5 ideas {id,name,mechanism,entry,exit,refute,testable}' });
       let r = p.append && st.research ? rsLoad(st.research) : null;
-      if (r) { const used = new Set(r.ideas.map(i => i.id)); for (const [k, x] of ideas.entries()) { const it = rsIdea(x, r.ideas.length + k); if (used.has(it.id)) it.id = `I${r.ideas.length + k + 1}`; r.ideas.push(it); } }
+      if (r) {
+        const used = new Set(r.ideas.map(i => i.id)), bad = ideas.filter(x => x.parent && !r.ideas.some(i => i.id === rsSafe(x.parent)));
+        if (bad.length) return sendJSON(res, 200, { ok: false, error: `"parent" must be an idea of this research (${r.ideas.map(i => i.id).join(', ')})` });
+        if (ideas.some(x => x.parent && !String(x.why || '').trim())) return sendJSON(res, 200, { ok: false, error: 'a derived idea needs "why": which result of its parent suggests it' });
+        if (r.ideas.length + ideas.length > 10) return sendJSON(res, 200, { ok: false, error: `research is capped at 10 ideas (now ${r.ideas.length}): every new idea adds trials — summarise instead` });
+        for (const [k, x] of ideas.entries()) {
+          const it = rsIdea(x, r.ideas.length + k); if (used.has(it.id)) it.id = `I${r.ideas.length + k + 1}`; used.add(it.id); r.ideas.push(it);
+          rsLog(r, 'append', it.id, `${it.name}${it.parent ? ` (from ${it.parent}: ${it.why})` : ''}`);
+        }
+      }
       else {
         r = { id: 'r' + Date.now().toString(36), created: Date.now(), goal: String(p.goal || '').slice(0, 300), symbol: st.chart.symbol, interval: st.chart.interval, ideas: ideas.slice(0, 8).map(rsIdea), trials: 0, byTitle: {} };
-        const ids = new Set(); r.ideas.forEach((it, k) => { if (ids.has(it.id)) it.id = `I${k + 1}`; ids.add(it.id); });
+        const ids = new Set(); r.ideas.forEach((it, k) => { if (ids.has(it.id)) it.id = `I${k + 1}`; ids.add(it.id); it.parent = ''; it.why = ''; });
+        rsLog(r, 'plan', '', r.ideas.map(i => `${i.id} ${i.name}`).join('; '));
         RS.set(r.id, r); st.research = r.id;
       }
       rsSave(r); if (st.emit) st.emit({ type: 'research', research: r });
-      return sendJSON(res, 200, { ok: true, summary: `Research ${r.id} registered (frozen): ${r.ideas.map(i => `${i.id} ${i.name}${i.status === 'skipped' ? ' [skipped: ' + i.testable + ']' : ''}`).join('; ')}.\nNow for each planned idea: write work/<id>.pine with strategy("<id> <short name>", …), run it, then validate with "idea":"<id>" in the JSON. Finish with: node ql.mjs research-summary` });
+      return sendJSON(res, 200, { ok: true, summary: `Research ${r.id} registered (frozen): ${r.ideas.map(i => `${i.id} ${i.name}${i.status === 'skipped' ? ' [skipped: ' + i.testable + ']' : ''}`).join('; ')}. Trials so far: ${r.trials}.\nNow for each planned idea: write work/<id>.pine with strategy("<id> <short name>", …), run it, then validate with "idea":"<id>" in the JSON, then record the lesson: node ql.mjs research-note <id> "<…>". Finish with: node ql.mjs research-summary` });
     }
     if (req.method === 'POST' && url.pathname === '/api/agent/research-skip') {
       const b = await readBody(req); const st = liveFor(b.sid); const r = st && st.research ? rsLoad(st.research) : null;
       const it = r && r.ideas.find(i => i.id === rsSafe(b.id)); if (!it) return sendJSON(res, 200, { ok: false, error: 'no such idea in the current research' });
-      it.status = 'skipped'; it.note = String(b.reason || '').slice(0, 300); rsSave(r); if (st.emit) st.emit({ type: 'research', research: r });
+      it.status = 'skipped'; it.note = String(b.reason || '').slice(0, 300); rsLog(r, 'skip', it.id, it.note); rsSave(r); if (st.emit) st.emit({ type: 'research', research: r });
       return sendJSON(res, 200, { ok: true, summary: `${it.id} skipped` });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/agent/research-note') {
+      const b = await readBody(req); const st = liveFor(b.sid); const r = st && st.research ? rsLoad(st.research) : null;
+      const it = r && r.ideas.find(i => i.id === rsSafe(b.id)); if (!it) return sendJSON(res, 200, { ok: false, error: 'no such idea in the current research' });
+      const text = String(b.text || '').trim(); if (!text) return sendJSON(res, 200, { ok: false, error: 'empty note: write what the result says about the mechanism' });
+      if (it.status !== 'done') return sendJSON(res, 200, { ok: false, error: `${it.id} has no result yet (status ${it.status}) — a lesson comes after its validation` });
+      (it.lessons ||= []).push({ at: Date.now(), text: text.slice(0, 500), trials: r.trials }); rsLog(r, 'lesson', it.id, text); rsSave(r);
+      if (st.emit) st.emit({ type: 'research', research: r });
+      const left = r.ideas.filter(i => i.status === 'planned').map(i => i.id);
+      return sendJSON(res, 200, { ok: true, summary: `lesson for ${it.id} recorded (trials so far: ${r.trials}). ${left.length ? `Still planned: ${left.join(', ')}.` : 'All planned ideas are done.'} A new idea suggested by this lesson is a new hypothesis: register it with research-plan "append": true and "parent":"${it.id}","why":"…" BEFORE testing — never re-tune ${it.id}'s parameters.` });
     }
     if (req.method === 'POST' && url.pathname === '/api/agent/research-summary') {
       const b = await readBody(req); const st = liveFor(b.sid); const r = st && st.research ? rsLoad(st.research) : null;
@@ -3271,7 +3346,8 @@ const server = http.createServer(async (req, res) => {
       const n = Math.max(10, Math.min(500, Number(b.n) || 150));
       try {
         if (st.emit) st.emit({ type: 'status', text: `Смотрю ${symbol} ${interval}…` });
-        const bars = await getBars(symbol, interval, Math.max(n, 50));
+        const bars = replayCut(st, await getBars(symbol, interval, Math.max(n, 50) + (st.chart.until ? 2000 : 0)), interval);
+        if (!bars.length) throw new Error('no bars before the Replay cursor');
         const sl = bars.slice(-n), d = digitsFor(symbol, sl[sl.length - 1].close);
         return sendJSON(res, 200, { ok: true, summary: `${symbol} ${interval}, ATR(14) ${(atr(bars) || 0).toFixed(d)}\n${barsCSV(sl, d)}` });
       } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
@@ -3382,6 +3458,7 @@ server.on('error', async e => {
   setTimeout(() => server.listen(CFG.port, '127.0.0.1'), 1500);
 });
 server.listen(CFG.port, '127.0.0.1', () => {
+  writeSkill(CFG.port);
   console.log(`Pandich Lab → http://localhost:${CFG.port}  (AI: ${CFG.backend === 'api' ? 'Anthropic API key' : 'Claude Code / подписка'}, model: ${CFG.defaultModel}, data: ${CFG.mock ? 'MOCK' : 'Binance + MT5'})`);
   startMT5();
 });

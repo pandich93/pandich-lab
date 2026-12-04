@@ -36,9 +36,16 @@ try {
     if (ONLY && !c.name.includes(ONLY)) continue;
     let pass = false, msg = '';
     try {
-      const r = await post('/api/run', { code: c.code, symbol: SYMBOL, interval: INTERVAL, until });
-      if (!r.ok) msg = `ERROR: ${String(r.error).slice(0, 200)}`;
-      else [pass, msg] = c.check(r.result, bars, X);
+      if (c.repaint) { // a repaint/warm-up job instead of a plain run
+        const j = await post('/api/repaint', { code: c.code, symbol: SYMBOL, interval: INTERVAL, check: c.repaint.check || 60 });
+        if (!j.ok) throw new Error(j.error);
+        let st = j; for (let k = 0; k < 600 && st.state === 'running'; k++) { await new Promise(r => setTimeout(r, 500)); st = await get(`/api/repaint/job/${j.id}`); }
+        if (st.state !== 'done') msg = `ERROR: ${st.error || st.state}`; else [pass, msg] = c.check(st.report, bars, X);
+      } else {
+        const r = await post('/api/run', { code: c.code, symbol: SYMBOL, interval: INTERVAL, until });
+        if (!r.ok) msg = `ERROR: ${String(r.error).slice(0, 200)}`;
+        else [pass, msg] = c.check(r.result, bars, X);
+      }
     } catch (e) { msg = `EXCEPTION: ${e.message}`; }
     rows.push({ group: c.group, name: c.name, pass, msg });
     console.log(`${pass ? '✓' : '✗'} [${c.group}] ${c.name} — ${msg}`);

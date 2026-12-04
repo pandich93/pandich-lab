@@ -110,6 +110,16 @@ export const CASES = [
       return ok(!by('price').hidden && by('dw').hidden && by('none').hidden && !by('noscale').hidden && by('noscale').noScale && !res.markers.length && !res.bg.length,
         `price ${by('price').hidden ? 'hidden' : 'drawn'}, dw ${by('dw').hidden ? 'hidden' : 'DRAWN'}, none ${by('none').hidden ? 'hidden' : 'DRAWN'}, noscale label ${by('noscale').noScale ? 'off' : 'ON'}, shapes ${res.markers.length}, bg ${res.bg.length}`); } },
 
+  // ── warm-up check (repaint job): history-length dependence ──
+  { name: 'warm-up: EMA(1000) depends on history length', group: 'warmup', repaint: { check: 60 }, code: sub('plot(ta.ema(close, 1000), title = "x")'),
+    check: r => ok(r.warmup && !r.warmup.ok && r.warmup.outputs.some(o => o.name === 'x' && o.diff > 0), r.warmup ? r.warmup.text.slice(0, 140) : 'no warm-up result') },
+  { name: 'warm-up: var bar counter depends on history length', group: 'warmup', repaint: { check: 60 }, code: sub('var int n = 0\nn += 1\nplot(n, title = "x")'),
+    check: r => ok(r.warmup && !r.warmup.ok, r.warmup ? r.warmup.text.slice(0, 140) : 'no warm-up result') },
+  { name: 'warm-up: SMA(20) is the same on any history', group: 'warmup', repaint: { check: 60 }, code: sub('plot(ta.sma(close, 20), title = "x")'),
+    check: r => ok(r.warmup && r.warmup.ok, r.warmup ? r.warmup.text.slice(0, 140) : 'no warm-up result') },
+  { name: 'warm-up: EMA(200) converges within the chart history', group: 'warmup', repaint: { check: 60 }, code: sub('plot(ta.ema(close, 200), title = "x")'),
+    check: r => ok(r.warmup && r.warmup.ok, r.warmup ? r.warmup.text.slice(0, 140) : 'no warm-up result') },
+
   // ── strategy ──
   { name: 'strategy entries = crossovers', group: 'strategy', code: strat('f = ta.ema(close, 9)\ns = ta.ema(close, 21)\nif ta.crossover(f, s)\n    strategy.entry("L", strategy.long)\nif ta.crossunder(f, s)\n    strategy.close("L")'),
     check: (res, bars) => { const S = res.strategy; if (!S) return [false, 'no strategy']; const want = R.crossCount(R.ema(C(bars), 9), R.ema(C(bars), 21)), got = S.closedtrades.length + S.opentrades.length;

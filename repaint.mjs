@@ -212,7 +212,47 @@ export function summarizeRepaint(r) {
     L.push(`${o.status.toUpperCase()}: ${o.kind} "${o.name}" ${o.diff}/${o.checks} differ ${JSON.stringify(o.kinds)}${o.delay ? `, delay median ${o.delay.median} max ${o.delay.max} bars` : ''}`);
     for (const e of o.examples.slice(0, 3)) L.push(`   ${new Date(e.t * 1000).toISOString().slice(0, 16)} ${e.text}`);
   }
+  if (r.warmup) {
+    L.push(`WARM-UP (chart ${r.warmup.shortBars} bars vs ${r.warmup.longBars} bars, last ${r.warmup.bars} bars): ${r.warmup.ok ? 'same values' : 'DIFFERENT'}`);
+    for (const o of r.warmup.outputs.filter(x => x.diff)) L.push(`   ${o.kind} "${o.name}" ${o.diff}/${o.checks} differ${o.worst ? `, max rel diff ${o.worst.toExponential(1)}` : ''}${o.example ? ` (e.g. ${new Date(o.example.t * 1000).toISOString().slice(0, 16)}: chart ${fmt(o.example.short)}, long ${fmt(o.example.long)})` : ''}`);
+  }
   if (r.lint && r.lint.length) { L.push('code hints:'); for (const h of r.lint) L.push(`   line ${h.line} [${h.sev}] ${h.text}`); }
   L.push('Tell the user the verdict in plain words; if it repaints or draws back in time, explain the cause in the code and offer a fix (e.g. request.security(..., expr[1], lookahead=barmerge.lookahead_on), signals on confirmed bars, markers at the confirmation bar).');
   return L.join('\n');
+}
+
+// ───────── warm-up check (idea of freqtrade's recursive-analysis) ─────────
+// The chart runs a script on ~1500 bars, the checks on up to 50 000. Values that depend on how much history was loaded
+// (long EMA/RMA seeds, ta.cum, var counters, path-dependent strategy positions) differ between the two on the same bars.
+// `short` = run on the chart's history, `long` = run on a longer history that ends at the same bar; both compared on `times`.
+export function compareWarmup({ short, long, times, shortBars, longBars }) {
+  const win = new Set(times), outs = [];
+  const medAbs = arr => { const a = arr.filter(isNum).map(Math.abs).sort((x, y) => x - y); return a.length ? a[a.length >> 1] : 0; };
+  const lSeries = new Map(); for (const s of long.series || []) lSeries.set(s.title, new Map(s.data.map(d => [d.t, d.v])));
+  for (const s of short.series || []) {
+    const lm = lSeries.get(s.title); if (!lm) continue;
+    const pts = s.data.filter(d => win.has(d.t));
+    const scale = Math.max(1e-12, medAbs(pts.map(d => d.v)), medAbs(pts.map(d => lm.get(d.t))));
+    let diff = 0, checks = 0, worst = 0, ex = null;
+    for (const d of pts) {
+      const a = d.v, b = lm.get(d.t) ?? null;
+      if (a === null && b === null) continue;
+      checks++;
+      const bad = a === null || b === null || Math.abs(a - b) > 1e-6 * Math.max(Math.abs(b), scale);
+      if (!bad) continue;
+      diff++; const rel = a === null || b === null ? Infinity : Math.abs(a - b) / Math.max(Math.abs(b), scale);
+      if (rel > worst) { worst = rel; ex = { t: d.t, short: a, long: b }; }
+    }
+    if (checks) outs.push({ kind: 'plot', name: s.title, checks, diff, worst: Number.isFinite(worst) ? worst : null, example: ex });
+  }
+  const sigSet = res => { const m = new Set(); for (const x of res.markers || []) if (win.has(x.time)) m.add(`${x.time}|${x.position}|${x.shape}|${x.text || ''}`); for (const l of res.labels || []) if (l.fromShape && win.has(Math.round(l.t))) m.add(`${Math.round(l.t)}|lbl|${l.style}|${l.text || ''}`); return m; };
+  const sS = sigSet(short), sL = sigSet(long);
+  if (sS.size || sL.size) { const only = [...sS].filter(x => !sL.has(x)).length + [...sL].filter(x => !sS.has(x)).length; outs.push({ kind: 'shape', name: 'сигналы (plotshape / метки)', checks: new Set([...sS, ...sL]).size, diff: only, example: null }); }
+  const trSet = res => { const S = res.strategy; if (!S) return null; const m = new Set(); for (const t of [...(S.closedtrades || []), ...(S.opentrades || [])]) if (win.has(t.entry_time)) m.add(`${t.entry_time}|${t.size > 0 ? 'L' : 'S'}`); return m; };
+  const tS = trSet(short), tL = trSet(long);
+  if (tS && tL) { const only = [...tS].filter(x => !tL.has(x)).length + [...tL].filter(x => !tS.has(x)).length; outs.push({ kind: 'trades', name: 'входы стратегии', checks: new Set([...tS, ...tL]).size, diff: only, example: null }); }
+  const bad = outs.filter(o => o.diff > 0);
+  return { shortBars, longBars, bars: times.length, outputs: outs, ok: !bad.length,
+    text: bad.length ? `На графике (${shortBars} баров) и на длинной истории (${longBars}) расходятся: ${bad.map(o => `${o.name} — ${o.diff} из ${o.checks}`).slice(0, 4).join('; ')}. Индикатор не «разогревается» на истории графика: длинные EMA/RMA, ta.cum, счётчики var или открытая позиция стратегии зависят от того, сколько баров загружено. Сигналы на графике и в проверке стратегии могут отличаться — увеличьте число баров графика или сократите период.`
+      : `Значения на графике (${shortBars} баров) и на длинной истории (${longBars}) совпадают на последних ${times.length} барах.` };
 }

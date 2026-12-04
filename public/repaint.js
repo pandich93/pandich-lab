@@ -71,6 +71,7 @@
     const L = [`## Проверка перерисовки: ${r.title || ''} · ${r.symbol} ${r.interval}`, '', `**${r.verdict.title}** — ${r.verdict.text}`, '',
       `Проверено ${r.window.bars} закрытых баров (${dt(r.window.from)} … ${dt(r.window.to)}), история ${r.window.history} баров.`, '', '| Выход | Что | Статус | Расхождений | Задержка |', '|---|---|---|---|---|'];
     for (const o of r.outputs) L.push(`| ${KIND[o.kind] || o.kind} | ${o.name} | ${STXT[o.status]} | ${o.diff}/${o.checks} | ${o.delay ? `до ${o.delay.max} бар.` : '—'} |`);
+    if (r.warmup) L.push('', `**Разогрев:** ${r.warmup.text}`);
     if (r.lint && r.lint.length) { L.push('', 'Подсказки по коду:'); for (const h of r.lint) L.push(`- строка ${h.line}: ${h.text}`); }
     L.push('', '_Проверяется закрытие баров; изменения внутри незакрытого бара не проверяются._');
     return L.join('\n');
@@ -91,6 +92,7 @@
         <div class="vd-meta" data-noi18n>${esc(dt(r.window.from))} … ${esc(dt(r.window.to))} · ${r.window.bars} ${esc(T('баров проверено'))} · ${esc(T('история'))} ${r.window.history} · ${Math.round((r.ms || 0) / 100) / 10} ${esc(T('с'))}${r.errors ? ` · ${esc(T('ошибок прогона'))}: ${r.errors}` : ''}</div>
         <div class="ind-grp">Что рисует скрипт</div>
         ${r.outputs.length ? `<table class="vd-tbl rp-tbl"><tr><th></th><th>Тип</th><th>Название</th><th>Итог</th><th>Расхождений</th><th>Задержка</th></tr>${rows}</table>` : '<div class="ind-empty">Скрипт ничего не рисует на проверенных барах.</div>'}
+        ${r.warmup ? `<div class="ind-grp">Разогрев</div><div class="rp-lint ${r.warmup.ok ? 'ok' : 'warn'}"><span>${esc(r.warmup.text)}</span></div>` : ''}
         ${r.lint && r.lint.length ? `<div class="ind-grp">Подсказки по коду</div>${r.lint.map(h => `<div class="rp-lint ${SEV[h.sev] || 'na'}"><b><span>${esc(T(String(h.line).includes(",") ? "строки" : "строка"))}</span> <span data-noi18n>${h.line}</span></b> <span>${esc(h.text)}</span></div>`).join('')}` : ''}
         <div class="vd-hint">«Перерисовывает» — на истории значение не то, что было видно на закрытии бара. «С задержкой» — метка появилась через несколько баров, но нарисована на прошлом баре. «Удаляет» — объект был виден, потом удалён, и на истории его нет. Изменения внутри незакрытого бара (по тикам) не проверяются.</div>
       </div>

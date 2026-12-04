@@ -129,6 +129,33 @@ async def main():
             await pg.wait_for_timeout(800)
             rng = await pg.evaluate("(() => { const r = QLApp.candles.priceScale().getVisibleRange(); const lo = Math.min(...QLApp.S.bars.map(b => b.low)); return { from: r && r.from, lowest: lo }; })()")
             check('display.data_window plots do not stretch the price scale', rng['from'] is not None and rng['from'] > rng['lowest'] * 0.5, json.dumps(rng))
+            # drawing tools: pitchforks + Fib extension render, and a drawing made on one chart appears on the other (sync drawings on)
+            tools = await pg.evaluate("QLDraw.tools().filter(t => ['pitchfork', 'schiff_pf', 'mschiff_pf', 'fib_ext', 'channel'].includes(t.id)).map(t => t.id + ':' + t.points)")
+            check('pitchforks, Fib extension and channel are in the toolbar', len(tools) == 5 and all(t.endswith(':3') for t in tools), ', '.join(tools))
+            await set_layout(pg, '2h')
+            fr = None
+            for _ in range(20):
+                fr = next((f for f in pg.frames if 'cell=' in f.url), None)
+                if fr:
+                    try:
+                        if await fr.evaluate('!!window.QLDraw && QLApp.S.bars.length > 100'): break
+                    except Exception: pass
+                await pg.wait_for_timeout(500)
+            BLUE = "(() => { const c = document.getElementById('drawlayer'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 80 && d[i + 1] > 70 && d[i + 1] < 130 && d[i + 2] > 200 && d[i + 3] > 100) n++; return n; })()"
+            await pg.evaluate("QLDraw.clear()"); await pg.wait_for_timeout(400)
+            before = await fr.evaluate(BLUE) if fr else -1
+            same = await fr.evaluate('QLApp.S.symbol') == await pg.evaluate('QLApp.S.symbol') if fr else False
+            ids = await pg.evaluate('''() => { const B = QLApp.S.bars, n = B.length, at = k => ({ t: B[n - k].time, p: B[n - k].close });
+              return ['pitchfork', 'schiff_pf', 'mschiff_pf'].map((t, i) => QLDraw.add(t, [{ t: B[n - 90].time, p: B[n - 90].low }, { t: B[n - 60].time, p: B[n - 60].high + i }, { t: B[n - 30].time, p: B[n - 30].low }])); }''')
+            await pg.wait_for_timeout(800)
+            main_px = await pg.evaluate(BLUE); cell_px = await fr.evaluate(BLUE) if fr else -1
+            cell_n = await fr.evaluate("QLDraw.list().filter(d => d.type.endsWith('pf') || d.type === 'pitchfork').length") if fr else -1
+            check('pitchforks are drawn', main_px > 1500, f'{main_px} blue px')
+            check('drawings sync to the other chart', same and cell_n == 3 and cell_px > before + 500, f'same symbol {same}, cell has {cell_n} pitchforks, blue px {before} → {cell_px}')
+            await pg.evaluate("QLDraw.clear()"); await pg.wait_for_timeout(600)
+            gone = await fr.evaluate("QLDraw.list().length") if fr else -1
+            check('clearing syncs too', gone == 0, f'{gone} drawing(s) left in the other chart')
+            await set_layout(pg, '1')
             check('no page errors', not errs, '; '.join(errs)[:300])
             await b.close()
     finally:

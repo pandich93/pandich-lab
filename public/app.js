@@ -1313,7 +1313,7 @@ window.QLArm = (btn, text) => {
 function PNL() { try { return EMBED ? window.parent.QLPanels : window.QLPanels; } catch { return null; } }
 // every chart (main page and each multi-chart cell) exposes this: Panda works on the ACTIVE chart, the chat lives in the main window
 const CELL_API = {
-  info: () => ({ symbol: S.symbol, interval: S.interval, limit: S.limit, cell: CELL }),
+  info: () => ({ symbol: S.symbol, interval: S.interval, limit: S.limit, cell: CELL, replayUntil: S.replay && S.bars.length ? S.bars[S.bars.length - 1].time : null }),
   selected: () => { const a = S.scripts.find(x => x.id === S.selectedId); return a ? { id: a.id, name: a.name, code: a.code } : null; },
   scriptsBrief: () => S.scripts.map(x => ({ name: x.name, visible: x.visible })),
   script: id => S.scripts.find(x => x.id === id) || null,
@@ -1369,7 +1369,7 @@ async function send(text, opts = {}) {
   try {
     const r = await fetch('/api/chat', {
       method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctrl.signal,
-      body: JSON.stringify({ sessionId: S.sessionId, text: fullText, mode: curTask, lang: (window.QLI18n && window.QLI18n.lang) || 'ru', model: $('modelSel').value, symbol: CI.symbol, interval: CI.interval, limit: CI.limit,
+      body: JSON.stringify({ sessionId: S.sessionId, text: fullText, mode: curTask, lang: (window.QLI18n && window.QLI18n.lang) || 'ru', model: $('modelSel').value, symbol: CI.symbol, interval: CI.interval, limit: CI.limit, replayUntil: CI.replayUntil || null,
         activeScript: active ? { name: active.name, code: active.code } : null,
         images: atts.filter(a => a.kind === 'image').map(a => ({ label: a.chart ? `snapshot of the user's chart ${CI.symbol} ${CI.interval}` : a.label, dataUrl: a.dataUrl })),
         chartState: { scripts: C.scriptsBrief(), drawings: drawings.slice(0, 60) } }),

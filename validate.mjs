@@ -133,6 +133,58 @@ export function monteCarlo(nets, capital, runs = 2000, seed = 7) {
   return { runs, dd50: pct(dds, 0.5), dd95: pct(dds, 0.95), dd95Pct: capital ? pct(dds, 0.95) / capital * 100 : NaN, pLoss: finals.filter(x => x <= 0).length / runs, final5: pct(finals, 0.05), final50: pct(finals, 0.5) };
 }
 
+// ───────── CPCV (López de Prado, AFML ch. 12): N time groups, every k of them in turn are the test set ─────────
+// In every split the REGION is re-selected on the training groups (purged + embargoed) and its mean is carried into the test groups;
+// the test results recombine into C(N−1, k−1) out-of-sample paths over the whole history. PBO: share of splits where the region
+// chosen on training ranks below the grid median out of sample (and the same for picking the single best cell, for comparison).
+// Pure re-use of the grid's trades: no extra script runs, no extra trials.
+function sharpeOf(series, ann) { const s = sd(series); return series.length >= 2 && s > 0 ? mean(series) / s * Math.sqrt(ann) : (series.length ? 0 : NaN); }
+export function cpcv(G, axes, cells, span, ctx, minCell, N = 6, k = 2, embargoPct = 0.01) {
+  const b = Array.from({ length: N + 1 }, (_, j) => Math.round(span.from + (span.to - span.from) * j / N)), emb = (span.to - span.from) * embargoPct;
+  const grp = t => Math.min(N - 1, Math.max(0, Math.floor((t - span.from) / (span.to - span.from) * N)));
+  const dayGrp = ctx.days.map(d => grp(d * 86400 + 43200));
+  const daily = cells.map(c => { const m = new Map(); for (const t of c.trades) { const d = Math.floor(t.xt / 86400); m.set(d, (m.get(d) || 0) + t.net); } return m; });
+  const combos = []; (function rec(st, acc) { if (acc.length === k) { combos.push([...acc]); return; } for (let g = st; g < N; g++) rec(g + 1, [...acc, g]); })(0, []);
+  const stat = (c, keepTrade, days) => {
+    const tr = c.trades.filter(keepTrade), by = new Map();
+    for (const t of tr) { const d = Math.floor(t.xt / 86400); by.set(d, (by.get(d) || 0) + t.net); }
+    const series = days.map(d => by.get(d) || 0), sh = sharpeOf(series, ctx.ann), yrs = Math.max(1 / 365, days.length / ctx.ann);
+    return { n: tr.length, sharpe: tr.length >= 2 ? sh : (tr.length ? 0 : NaN), se: fin(sh) ? Math.sqrt((1 + sh * sh / 2) / yrs) : NaN };
+  };
+  const splits = [];
+  for (const test of combos) {
+    const isTest = g => test.includes(g), testIv = test.map(g => [b[g], b[g + 1]]);
+    // purge: a training trade that overlaps a test group; embargo: a training trade opened right after a test group
+    const trainKeep = t => !isTest(grp(t.xt)) && !testIv.some(([a, z]) => t.et < z && t.xt >= a) && !testIv.some(([, z]) => t.et >= z && t.et < z + emb);
+    const trainDay = d => !isTest(grp(d * 86400 + 43200)), testKeep = t => isTest(grp(t.xt)), testDay = d => isTest(grp(d * 86400 + 43200));
+    const trDays = ctx.days.filter(trainDay), teDays = ctx.days.filter(testDay), trM = cells.map(c => stat(c, trainKeep, trDays));
+    const val = trM.map(m => (m.n >= minCell ? m.sharpe : NaN));
+    const reg = selectRegion(G, axes, val, trM.map(m => m.se));
+    if (!reg) { splits.push({ test, region: null }); continue; }
+    const teM = cells.map(c => stat(c, testKeep, teDays)), oos = teM.map(m => m.sharpe).filter(fin);
+    const rankOf = x => (oos.filter(v => v < x).length + 0.5 * oos.filter(v => v === x).length) / oos.length;
+    let best = -1; val.forEach((v, i) => { if (fin(v) && (best < 0 || v > val[best])) best = i; });
+    const regOOS = mean(reg.cells.map(i => teM[i].sharpe).filter(fin));
+    splits.push({ test, region: reg.cells, regOOS, regIS: mean(reg.cells.map(i => val[i])), wReg: rankOf(regOOS), wBest: best >= 0 && fin(teM[best].sharpe) ? rankOf(teM[best].sharpe) : NaN });
+  }
+  // paths: group g is tested in C(N−1, k−1) splits; path j takes the j-th of them → a full out-of-sample daily series of the region mean
+  const nPaths = combos.filter(c => c.includes(0)).length, paths = [];
+  for (let j = 0; j < nPaths; j++) {
+    const series = []; let ok = true, net = 0;
+    for (let g = 0; g < N && ok; g++) {
+      const sp = splits.filter(s => s.test.includes(g))[j];
+      if (!sp || !sp.region) { ok = false; break; }
+      ctx.days.forEach((d, i) => { if (dayGrp[i] !== g) return; const v = mean(sp.region.map(c => daily[c].get(d) || 0)); series.push(v); net += v; });
+    }
+    if (ok) paths.push({ sharpe: sharpeOf(series, ctx.ann), net });
+  }
+  const okS = splits.filter(s => s.region && fin(s.wReg)), okB = splits.filter(s => fin(s.wBest)), ps = paths.map(p => p.sharpe).filter(fin);
+  return { N, k, splits: combos.length, validSplits: okS.length, embargoPct, paths, pathMedian: median(ps), pathMin: ps.length ? Math.min(...ps) : NaN, pathMax: ps.length ? Math.max(...ps) : NaN,
+    positivePaths: paths.filter(p => p.net > 0).length,
+    pbo: okS.length ? okS.filter(s => s.wReg <= 0.5).length / okS.length : NaN, pboBest: okB.length ? okB.filter(s => s.wBest <= 0.5).length / okB.length : NaN,
+    isOOS: okS.map(s => [s.regIS, s.regOOS]) };
+}
+
 // ───────── full report ─────────
 // input: { axes, cells: [{ inputs, trades }], bars: { from, to, days, ann, capital, count }, costs, trialsBefore, minTrades }
 export function buildReport(inp) {
@@ -168,10 +220,11 @@ export function buildReport(inp) {
   const wf = { folds, oosSharpe: mean(okF.map(f => f.oosSharpe)), isSharpe: mean(okF.map(f => f.isSharpe)), posFolds: okF.filter(f => f.oosNet > 0).length, n: okF.length };
   wf.wfe = wf.isSharpe > 0 ? wf.oosSharpe / wf.isSharpe : NaN;
   wf.rho = mean(okF.map(f => f.rho).filter(fin));
+  const cp = region ? cpcv(G, axes, cells, span, ctx, minCell) : null;
 
   let rep = { grid: { axes, total: G.total, dims: G.dims }, trials: N, costs: { spread: costs.spread || 0, slip: costs.slip || 0, commPct: costs.commPct || 0, perBar: !!costs.spreadAt, source: costs.source || '', coverage: costs.coverage },
     cells: cells.map((c, i) => ({ inputs: c.inputs, idx: G.idx[i], error: c.error, ...full[i], smooth: region ? region.smooth[i] : NaN, inRegion: region ? region.cells.includes(i) : false })),
-    region: null, wf, bars: { from: bars.from, to: bars.to, count: bars.count, ann: bars.ann, capital: bars.capital } };
+    region: null, wf, cpcv: cp, bars: { from: bars.from, to: bars.to, count: bars.count, ann: bars.ann, capital: bars.capital } };
   if (!region) return finish(rep, null, inp);
 
   const c = cells[region.center], cm = full[region.center];
@@ -216,6 +269,12 @@ function finish(rep, c, inp) {
   else add('wf', 'Walk-forward: вне выборки', 'fail', '—', 'мало сделок в окнах');
   const dm = rep.costs.deathMult;
   if (costsSet) add('costmult', 'Запас по издержкам (перевес жив при ×2)', dm >= 2 ? 'pass' : dm >= 1.25 ? 'warn' : 'fail', dm === Infinity ? '∞' : dm === 0 ? 'нет' : `×${dm.toFixed(2)}`, dm === 0 ? 'в минусе даже без издержек' : dm < 1.25 ? 'перевес умирает около реальных издержек' : dm < 2 ? 'чувствителен к издержкам' : '');
+  const CP = rep.cpcv;
+  if (CP && CP.validSplits >= Math.ceil(CP.splits * 0.6) && CP.paths.length) {
+    const bad = !(CP.pathMedian > 0) || CP.pbo > 0.5;
+    add('cpcv', 'CPCV: пути вне выборки и PBO', bad ? 'warn' : 'pass', `Sharpe ${fin(CP.pathMedian) ? CP.pathMedian.toFixed(2) : '—'} (${CP.positivePaths}/${CP.paths.length} +) · PBO ${fin(CP.pbo) ? (CP.pbo * 100).toFixed(0) + '%' : '—'}`,
+      !(CP.pathMedian > 0) ? 'на большинстве путей вне выборки перевеса нет' : CP.pbo > 0.5 ? 'регион, выбранный на истории, чаще ниже медианы вне выборки — выбор переобучен' : '');
+  }
   if (M) add('mc', 'Монте-Карло: доля убыточных путей < 10%', M.pLoss < 0.1 ? 'pass' : M.pLoss < 0.25 ? 'warn' : 'fail', `${(M.pLoss * 100).toFixed(1)}%, DD95 ${M.dd95.toFixed(2)}${fin(M.dd95Pct) ? ` (${M.dd95Pct.toFixed(1)}%)` : ''}`);
   const ys = rep.years.filter(y => y.n >= 5), posY = ys.filter(y => y.net > 0).length;
   if (ys.length >= 2) add('years', 'Плюс в большинстве лет', posY / ys.length >= 0.6 ? 'pass' : 'warn', `${posY}/${ys.length}`, posY / ys.length < 0.6 ? 'перевес в одном режиме рынка' : '');

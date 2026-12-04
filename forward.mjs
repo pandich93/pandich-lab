@@ -1,7 +1,7 @@
 // Pandich Lab — paper forward test: a strategy() with frozen parameters runs on every new closed bar; each fill is written to
 // a journal the moment it appears (as a trader would have seen it) and compared with what the backtest promised.
 // Pure statistics here; the server does data, runs and storage.
-import { monteCarlo } from './validate.mjs';
+import { monteCarlo, normInv, normCdf } from './validate.mjs';
 
 const fin = Number.isFinite;
 const mean = a => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : NaN);
@@ -28,6 +28,23 @@ function poisson(n, lam) {
   return { low: Math.min(1, cdf), high: Math.min(1, 1 - cdf + pn) };
 }
 
+// Minimum track record length (Bailey & López de Prado 2012, eq. 11; same as purgedcv.min_track_record_length):
+// observations needed so that PSR(target) >= 1 - alpha. sr = per-observation Sharpe, kurt = raw kurtosis (normal = 3).
+export function minTRL(sr, target = 0, alpha = 0.05, skew = 0, kurt = 3) {
+  if (![sr, target, alpha, skew, kurt].every(fin) || !(alpha > 0 && alpha < 1)) return NaN;
+  if (sr <= target) return Infinity;
+  const z = normInv(1 - alpha); if (z <= 0) return 2;
+  const den = 1 - skew * sr + (kurt - 1) / 4 * sr * sr; if (!(den > 0)) return NaN;
+  return 1 + Math.ceil((z * Math.sqrt(den) / (sr - target)) ** 2);
+}
+// probabilistic Sharpe ratio for n observations (the inverse of minTRL)
+export function psr(sr, n, target = 0, skew = 0, kurt = 3) {
+  const den = 1 - skew * sr + (kurt - 1) / 4 * sr * sr; if (!(den > 0) || n < 2) return NaN;
+  return normCdf((sr - target) * Math.sqrt(n - 1) / Math.sqrt(den));
+}
+const moments = a => { const n = a.length, m = mean(a), s = sd(a); if (n < 3 || !(s > 0)) return { skew: 0, kurt: 3 };
+  let m3 = 0, m4 = 0; for (const x of a) { const d = (x - m) / s; m3 += d ** 3; m4 += d ** 4; } return { skew: m3 / n, kurt: m4 / n }; };
+
 // baseline from backtest trades that already carry .net (after costs); times in unix seconds
 export function baseline(trades, from, to, capital) {
   const tr = trades.filter(t => t.xt).sort((a, b) => a.xt - b.xt), nets = tr.map(t => t.net);
@@ -35,7 +52,9 @@ export function baseline(trades, from, to, capital) {
   let eq = 0, pk = 0, dd = 0; for (const x of nets) { eq += x; pk = Math.max(pk, eq); dd = Math.max(dd, pk - eq); }
   const gp = nets.filter(x => x > 0).reduce((s, x) => s + x, 0), gl = -nets.filter(x => x < 0).reduce((s, x) => s + x, 0);
   const mc = monteCarlo(nets, capital);
-  return { n: tr.length, days, perDay: tr.length / days, win: tr.length ? nets.filter(x => x > 0).length / tr.length : NaN, avg: mean(nets), sdNet: sd(nets),
+  // how many forward trades prove an edge like the backtest's (per-trade Sharpe > 0 at 95%)
+  const srT = sd(nets) > 0 ? mean(nets) / sd(nets) : NaN, mo = moments(nets), trl = minTRL(srT, 0, 0.05, mo.skew, mo.kurt);
+  return { srTrade: srT, minTRL: trl, skew: mo.skew, kurt: mo.kurt, n: tr.length, days, perDay: tr.length / days, win: tr.length ? nets.filter(x => x > 0).length / tr.length : NaN, avg: mean(nets), sdNet: sd(nets),
     net: eq, pf: gl > 0 ? gp / gl : (gp > 0 ? Infinity : NaN), dd, dd95: mc ? mc.dd95 : NaN, dd50: mc ? mc.dd50 : NaN, streak95: streak95(nets), capital, from, to };
 }
 
@@ -68,21 +87,24 @@ export function compare(base, journal, fwdFrom, fwdTo, rules = RULES) {
   if (fin(base.dd95) && base.dd95 > 0) add('dd', 'Просадка', base.dd95, dd, dd > base.dd95 ? 'crit' : dd > rules.ddWarn * base.dd95 ? 'warn' : 'ok', 'бэктест: 95-й перцентиль Монте-Карло');
   // 5. losing streak
   if (fin(base.streak95) && base.streak95 > 0) add('streak', 'Серия убытков подряд', base.streak95, st.max, st.max > rules.streakCrit * base.streak95 ? 'crit' : st.max > rules.streakWarn * base.streak95 ? 'warn' : 'ok', st.cur ? `сейчас подряд: ${st.cur}` : 'бэктест: 95-й перцентиль');
-  // 6. trades that appeared after the fact or vanished — the strategy repaints live
+  // 6. track record length: enough trades to prove an edge like the backtest's?
+  if (fin(base.minTRL)) add('trl', 'Сделок для вывода о перевесе (95%)', base.minTRL, n, 'na', n >= base.minTRL ? 'достаточно, если перевес как в бэктесте' : `нужно ещё ${base.minTRL - n}`);
+  else if (base.minTRL === Infinity) add('trl', 'Сделок для вывода о перевесе (95%)', '∞', n, 'na', 'в бэктесте средняя сделка ≤ 0 — перевес доказать нельзя');
+  // 7. trades that appeared after the fact or vanished — the strategy repaints live
   const late = journal.filter(t => t.late).length, gone = journal.filter(t => t.vanished).length;
   add('repaint', 'Сделки задним числом / исчезнувшие', 0, late + gone, late + gone ? 'crit' : 'ok', late + gone ? `задним числом: ${late}, исчезли: ${gone}` : 'всё, что появлялось, осталось на месте');
   const crit = checks.filter(c => c.status === 'crit'), warn = checks.filter(c => c.status === 'warn');
   const verdict = crit.length ? { code: 'crit', title: 'КРИТИЧНО', text: 'Форвард заметно хуже бэктеста (пункты с ✕ ниже). По правилам, заданным до старта, — остановить и разобраться.', items: crit.map(c => c.key) }
     : warn.length ? { code: 'warn', title: 'ПРЕДУПРЕЖДЕНИЕ', text: 'Есть отклонения от бэктеста (пункты с ! ниже). Продолжать наблюдение, решений не принимать.', items: warn.map(c => c.key) }
     : n < rules.minTrades ? { code: 'early', title: 'РАНО СУДИТЬ', text: `Закрыто ${n} из ${rules.minTrades} сделок до первой контрольной точки. Пока отклонений, выходящих за правила, нет.` }
-    : { code: 'ok', title: 'ДЕРЖИТСЯ', text: `${n} сделок без отклонений за пределы правил. Это ещё не доказательство перевеса, но и не повод его отвергать.` };
+    : { code: 'ok', title: 'ДЕРЖИТСЯ', text: `${n} сделок без отклонений за пределы правил. ${fin(base.minTRL) ? (n >= base.minTRL ? `Сделок уже не меньше, чем нужно для вывода о перевесе (${base.minTRL}), если он как в бэктесте.` : `Для вывода о перевесе нужно около ${base.minTRL} сделок — пока это не доказательство, но и не повод его отвергать.`) : 'Это ещё не доказательство перевеса, но и не повод его отвергать.'}` };
   return { n, entries, open: journal.filter(t => !t.xt && !t.vanished).length, days, net: eq, win, avg, pf: gl > 0 ? gp / gl : (gp > 0 ? Infinity : NaN), dd, streak: st, curve, checks, verdict, gaps: journal.filter(t => t.gap).length };
 }
 
 export function summarizeForward(test, cmp) {
   const f = (x, d = 2) => (fin(x) ? (+x).toFixed(d) : '—');
   const L = [`FORWARD ${test.id} "${test.name}" ${test.symbol} ${test.interval} (${test.state}) since ${new Date(test.startBar * 1000).toISOString().slice(0, 16)}: ${cmp.verdict.title} — ${cmp.verdict.text}`];
-  L.push(`closed ${cmp.n}, open ${cmp.open}, net ${f(cmp.net)}, win ${f(cmp.win * 100, 0)}%, PF ${f(cmp.pf)}, max DD ${f(cmp.dd)}; backtest: ${test.base.n} trades, win ${f(test.base.win * 100, 0)}%, avg ${f(test.base.avg)}, DD95 ${f(test.base.dd95)}`);
+  L.push(`closed ${cmp.n}, open ${cmp.open}, net ${f(cmp.net)}, win ${f(cmp.win * 100, 0)}%, PF ${f(cmp.pf)}, max DD ${f(cmp.dd)}; backtest: ${test.base.n} trades, win ${f(test.base.win * 100, 0)}%, avg ${f(test.base.avg)}, DD95 ${f(test.base.dd95)}${test.base.minTRL !== undefined ? `; minimum track record (95%, per-trade Sharpe ${f(test.base.srTrade, 3)}): ${fin(test.base.minTRL) ? test.base.minTRL : 'never (no edge in backtest)'} trades` : ''}`);
   for (const c of cmp.checks) L.push(`  [${c.status}] ${c.label}: backtest ${typeof c.bt === 'number' ? f(c.bt, 3) : c.bt ?? '—'} vs forward ${typeof c.fw === 'number' ? f(c.fw, 3) : c.fw ?? '—'} (${c.note})`);
   return L.join('\n');
 }

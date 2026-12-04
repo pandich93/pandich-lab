@@ -183,6 +183,9 @@
         <table class="vd-gates">${rep.gates.map(g => `<tr class="${g.status}"><td class="ic">${ICON[g.status] || ''}</td><td>${esc(g.label)}</td><td class="v">${esc(g.value)}</td><td class="nt">${esc(g.note)}</td></tr>`).join('')}</table>
         ${rep.wf.folds.length ? `<div class="ind-grp">Walk-forward (якорный): регион выбирается заново на каждом окне</div>
         <table class="vd-tbl"><tr><th>Тест-окно</th><th>Регион</th><th>IS Sharpe</th><th>OOS Sharpe</th><th>OOS net</th></tr>${rep.wf.folds.map(w => `<tr><td data-noi18n>${dt(w.from)} … ${dt(w.to)}</td><td>${w.region || '—'}</td><td>${f(w.isSharpe)}</td><td class="${w.oosSharpe > 0 ? 'pos' : 'neg'}">${f(w.oosSharpe)}</td><td class="${w.oosNet > 0 ? 'pos' : 'neg'}">${f(w.oosNet)}</td></tr>`).join('')}</table>` : ''}
+        ${rep.cpcv && rep.cpcv.paths.length ? `<div class="ind-grp">CPCV: <span>пути вне выборки по всей истории</span></div>
+        <table class="vd-tbl"><tr><th>Путь</th><th>OOS Sharpe</th><th>OOS net</th></tr>${rep.cpcv.paths.map((p, i) => `<tr><td>${i + 1}</td><td class="${p.sharpe > 0 ? 'pos' : 'neg'}">${f(p.sharpe)}</td><td class="${p.net > 0 ? 'pos' : 'neg'}">${f(p.net)}</td></tr>`).join('')}</table>
+        <div class="vd-hint"><span>История делится на 6 частей; в каждом из 15 разбиений 2 части — тест, на остальных регион выбирается заново (сделки на границах убраны).</span> <span data-noi18n>PBO: ${f(rep.cpcv.pbo * 100, 0)}% · ${esc(T('лучшая ячейка'))}: ${f(rep.cpcv.pboBest * 100, 0)}%</span></div>` : ''}
         ${rep.years && rep.years.length ? `<div class="ind-grp">По годам (центр региона)</div><table class="vd-tbl"><tr><th>Год</th><th>Сделок</th><th>Net</th></tr>${rep.years.map(y => `<tr><td>${y.year}</td><td>${y.n}</td><td class="${y.net > 0 ? 'pos' : 'neg'}">${f(y.net)}</td></tr>`).join('')}</table>` : ''}
         <div class="vd-hint">Бэктест PineTS на загруженных барах (OHLC, без тиков): заполнение по цене бара, SL и TP внутри одного бара — как решит движок. Это проверка идеи, не инвестиционная рекомендация.</div>
       </div>
@@ -205,6 +208,7 @@
       L.push(`- ${T('Центр региона')}: ${inputsTxt(rep, R.center)} → ${T('сделок')} ${C.n}, net ${f(C.net)}, PF ${f(C.pf)}, win ${f(C.win * 100, 0)}%, DD ${f(C.dd)}`);
       L.push(`- Deflated Sharpe: ${f(rep.dsr.S)} − ${f(rep.dsr.sr0)} = ${f(rep.dsr.deflated)} (p ${f(rep.dsr.prob * 100, 0)}%)`);
       L.push(`- Walk-forward: OOS Sharpe ${f(rep.wf.oosSharpe)}, WFE ${f(rep.wf.wfe)}, ${rep.wf.posFolds}/${rep.wf.n}`);
+      if (rep.cpcv && rep.cpcv.paths.length) L.push(`- CPCV (6/2, ${rep.cpcv.validSplits}/${rep.cpcv.splits}): ${T('медиана путей')} Sharpe ${f(rep.cpcv.pathMedian)} [${f(rep.cpcv.pathMin)} … ${f(rep.cpcv.pathMax)}], ${rep.cpcv.positivePaths}/${rep.cpcv.paths.length} +, PBO ${f(rep.cpcv.pbo * 100, 0)}% (${T('лучшая ячейка')} ${f(rep.cpcv.pboBest * 100, 0)}%)`);
       if (rep.mc) L.push(`- ${T('Монте-Карло')}: P(loss) ${f(rep.mc.pLoss * 100, 1)}%, DD95 ${f(rep.mc.dd95)}`);
     }
     L.push('', `| | ${T('Ворота')} | | |`, '|---|---|---|---|');
@@ -255,11 +259,13 @@
         <div class="vd-hint">Идеи записаны до проверки, вместе с условием, которое их опровергает. У всех идей общий счётчик испытаний — выбирать «победителя» по цифрам на истории нельзя.</div>
         <table class="rs-tbl big"><tr><th></th><th>Идея</th><th>Вердикт</th><th>Sharpe региона</th><th>WF OOS</th></tr>${rsRows(r)}</table>
         ${r.ideas.map(i => { const m = i.metrics || {}; return `<div class="rs-idea"><div class="rs-ih"><b data-noi18n>${esc(i.id)} · ${esc(i.name)}</b>${verdictBadge(i)}</div>
-          ${field(T('Механизм'), i.mechanism)}${field(T('Вход'), i.entry)}${field(T('Выход'), i.exit)}${field(T('Что опровергает'), i.refute)}
+          ${i.parent ? field(T('Из идеи'), `${i.parent}: ${i.why || ''}`) : ''}${field(T('Механизм'), i.mechanism)}${field(T('Вход'), i.entry)}${field(T('Выход'), i.exit)}${field(T('Что опровергает'), i.refute)}
           ${i.testable !== 'yes' ? field(T('Тестируемость'), `${i.testable}${i.note ? ' — ' + i.note : ''}`) : i.note ? field(T('Заметка'), i.note) : ''}
           ${i.metrics ? `<div class="rs-f"><span>${esc(T('Итог'))}</span><div data-noi18n>Sharpe ${f(m.regionMean)} ± ${f(m.regionSE)} · deflated ${f(m.dsr)} (p ${f((m.dsrP ?? NaN) * 100, 0)}%) · WF OOS ${f(m.wfOOS)}, ${m.posFolds} · ${esc(T('сделок'))} ${m.trades} · PF ${f(m.pf)} · ${esc(T('баров'))} ${m.bars}</div></div>
           ${m.gatesFailed && m.gatesFailed.length ? `<div class="rs-f"><span>${esc(T('Провалено'))}</span><div>${m.gatesFailed.map(esc).join('; ')}</div></div>` : ''}
+          ${(i.lessons || []).length ? field(T('Урок'), i.lessons.map(x => x.text).join(' · ')) : ''}
           <button class="ind-btn rs-open" data-i="${esc(i.id)}">Открыть отчёт</button>` : ''}</div>`; }).join('')}
+        ${(r.log || []).length ? `<div class="rs-idea rs-log"><div class="rs-ih"><b>${esc(T('Журнал гипотез'))}</b></div>${r.log.map(e => `<div class="rs-f"><span data-noi18n>${new Date(e.at).toISOString().slice(11, 16)} · ${esc(T('испытаний'))} ${e.trials}</span><div data-noi18n><b>${esc(e.kind)}${e.idea ? ' ' + esc(e.idea) : ''}</b> ${esc(e.text)}</div></div>`).join('')}</div>` : ''}
       </div>
       <div class="ind-f"><span class="sp"></span><button class="ind-btn pri" data-a="close">Закрыть</button></div>`;
     dlg.querySelector('.ind-x').onclick = close; dlg.querySelector('[data-a="close"]').onclick = close;

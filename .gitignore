@@ -5,6 +5,7 @@ node_modules/
 data/
 scripts/
 agent/work/
+agent/skills/
 config.json
 mt5_offset.json
 .plans/

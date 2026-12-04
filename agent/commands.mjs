@@ -15,6 +15,7 @@ export const COMMANDS = [
     details: `JSON object or array (≤ 50). Times: ISO UTC "2026-11-25 03:15" or unix seconds.
 Types: hline {price}, hray {price,t}, vline {t}, trend|ray|extended|arrow|rect|ellipse|fib_retr|price_range|date_range {t1,p1,t2,p2},
 text|price_label|flag {t,price,text}, callout {t,price,text}, long|short {t1,t2,entry,tp,sl}, channel {t1,p1,t2,p2,t3,p3},
+fib_ext {t1,p1,t2,p2,t3,p3} (trend-based extension: swing A→B projected from C), pitchfork|schiff_pf|mschiff_pf {t1,p1,t2,p2,t3,p3} (Andrews / Schiff / modified Schiff: pivot, then the two swing ends),
 vp_range {t1,t2} (volume profile between t1 and t2; optional rows, va, showVA, extendPoc), vp_anchor {t} (volume profile from t to the last bar),
 avwap {t} (anchored VWAP; optional source hlc3|close|hl2|ohlc4, band1/band2: true for ±1σ/±2σ).
 Optional on any: color (#hex), width (1-4), dash (solid|dashed|dotted), text, extend (true = to the right).
@@ -36,7 +37,7 @@ Verdicts: НЕ ПЕРЕРИСОВЫВАЕТ (does not repaint) / СДЕЛКИ Ч
     summary: 'turn a script with alert()/alertcondition() (or a strategy) into a Watch signal on the chart\'s symbol/TF: checked on every closed bar, Telegram if set up. Only when the user asks for alerts/signals.' },
   // ── honest testing ──
   { name: 'validate', group: 'Testing', usage: 'validate --file work/validate.json',
-    summary: 'honest validation of a strategy() over a parameter grid on the active chart (costs included): verdict, region mean ± SE, deflated Sharpe, walk-forward, Monte Carlo. Status: validate-status <id>.',
+    summary: 'honest validation of a strategy() over a parameter grid on the active chart (costs included): verdict, region mean ± SE, deflated Sharpe, walk-forward, CPCV paths + PBO, Monte Carlo. Status: validate-status <id>.',
     details: `JSON: {"file":"work/current.pine","axes":[{"key":"<input title or variable>","range":"from:to:step"} | {"key":"…","values":[…]}],"bars":20000,"costs":{"spread":0.3,"slip":0.05,"commPct":0}}
 1–3 axes, ≤ 400 runs; make the grid wide enough to see the edge of the plateau. bars: default 10 000, max 50 000 — 20 000+ on M15/H1, up to 50 000 on M1–M5 (then ≤ 24 runs).
 costs optional: defaults = broker spread per bar + slippage (MT5), 0.1%/side commission (Binance). Runs on the CHART's symbol/TF — switch with chart first.
@@ -57,9 +58,10 @@ Statuses: MATCH (same direction, entry ≤ 0.5 ATR), NEAR (≤ 2 ATR), FAR, OPPO
   { name: 'forward-status', group: 'Testing', usage: 'forward-status',
     summary: 'every forward test: journal vs backtest and the verdict (РАНО СУДИТЬ / ДЕРЖИТСЯ / ПРЕДУПРЕЖДЕНИЕ / КРИТИЧНО). Fewer than 20 closed trades proves nothing.' },
   // ── research & memory ──
-  { name: 'research-plan', group: 'Research', usage: 'research-plan --file work/research.json', summary: 'register research ideas before testing (frozen from then on; "append": true adds one). See research.md.' },
+  { name: 'research-plan', group: 'Research', usage: 'research-plan --file work/research.json', summary: 'register research ideas before testing (frozen from then on; "append": true adds one — a derived idea also needs "parent" and "why"). See research.md.' },
   { name: 'research-skip', group: 'Research', usage: 'research-skip <id> <reason>', summary: 'mark an idea as not testable / skipped.' },
-  { name: 'research-summary', group: 'Research', usage: 'research-summary', summary: 'table idea → verdict with the shared trial count.' },
+  { name: 'research-note', group: 'Research', usage: 'research-note <id> <lesson>', summary: 'after an idea\'s validation: what the result says about its mechanism (hypothesis journal, stamped with the trial count).' },
+  { name: 'research-summary', group: 'Research', usage: 'research-summary', summary: 'table idea → verdict with the shared trial count and the hypothesis journal.' },
   { name: 'youtube', group: 'Research', usage: 'youtube <link>', summary: 'reads a YouTube video (description, chapters, transcript) and watches it (12–24 key frames) into work/video_<id>.md. See video.md.' },
   { name: 'journal', group: 'Research', usage: 'journal [query | YouTube link]',
     summary: 'earlier chats: verdicts, videos, your last advice. Use it when the user refers to an earlier check and as step 0 of video/research.' },
@@ -75,4 +77,31 @@ export function commandHelp(name) {
   const c = COMMANDS.find(x => x.name === name || x.name === String(name).replace(/-status$/, ''));
   if (!c) return `No command "${name}". Commands: ${COMMANDS.map(x => x.name).join(', ')}`;
   return `node ql.mjs ${c.usage}\n${c.summary}${c.details ? '\n\n' + c.details : ''}`;
+}
+
+// SKILL.md for an EXTERNAL agent (Claude Code, Codex…) on this computer: generated locally from this list on every start,
+// never downloaded from a URL (a remote skill file is a channel for swapped instructions).
+export function skillMd({ ql, port }) {
+  const q = s => (/\s/.test(s) ? `"${s}"` : s);
+  return `---
+name: pandich-lab
+description: Drive the Pandich Lab desktop app on this computer (charts, Pine v6 scripts, honest strategy validation) through its local command-line tool. Use when the user asks to look at their Pandich Lab chart, run or check a Pine script there, or validate a strategy.
+---
+
+# Pandich Lab
+
+Pandich Lab runs a local server on 127.0.0.1:${port}. Every command below is \`node ${q(ql)} <command>\`${String(port) === '3777' ? '' : ` with \`QL_PORT=${port}\` in the environment`}.
+
+Before you start:
+- Pandich Lab must be open, and the user must have sent at least one message to Panda in the chat whose chart you will use — commands act on that chat's chart. Without it every command answers "no active chat session".
+- Files (\`--file\`, \`run <file>\`) are read from YOUR working directory.
+- Commands that change the user's screen (\`chart\`, \`run\`, \`draw\`, \`replay\`, \`layout\`): say what you changed.
+- Honesty rules: never quote the best grid cell — quote the region mean ± SE and the verdict; a backtest without costs is not a result; while Bar Replay is on, tests are blocked and you only see bars up to the cursor.
+- The app never places orders. Nothing here trades.
+
+## Commands
+${commandIndex()}
+
+Details of one command: \`node ${q(ql)} help <command>\`. Any command + \`--head N\` prints only N lines.
+`;
 }

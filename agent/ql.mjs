@@ -10,6 +10,7 @@
 //   node ql.mjs validate-status <job id>      wait for a validation that is still running
 //   node ql.mjs research-plan --file plan.json  register research ideas (frozen before testing)
 //   node ql.mjs research-skip <id> <reason>   mark an idea as not testable / skipped
+//   node ql.mjs research-note <id> <lesson>   what a finished idea's result says (hypothesis journal)
 //   node ql.mjs research-summary              table idea → verdict for the current research
 //   node ql.mjs repaint [file.pine] [check]   repaint / look-ahead check of a script on the current chart (check = recent bars, default 200)
 //   node ql.mjs repaint-status <job id>       wait for a repaint check that is still running
@@ -85,6 +86,8 @@ try {
     out(await post('/api/agent/research-plan', { plan }));
   } else if (cmd === 'research-skip' && rest[0]) {
     out(await post('/api/agent/research-skip', { id: rest[0], reason: rest.slice(1).join(' ') }));
+  } else if (cmd === 'research-note' && rest[0]) {
+    out(await post('/api/agent/research-note', { id: rest[0], text: rest.slice(1).join(' ') }));
   } else if (cmd === 'research-summary') {
     out(await post('/api/agent/research-summary', {}));
   } else if (cmd === 'validate-status' && rest[0]) {
