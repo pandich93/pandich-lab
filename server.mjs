@@ -238,8 +238,10 @@ async function startMT5() {
           if (!/-10005|IPC|timeout/i.test(e.message)) throw e;
           await new Promise(r => setTimeout(r, 5000)); info = await spawnBridge(bin, args);
         }
-        const prev = MT5.info; MT5.info = info; MT5.ready = true; MT5.error = null;
-        if (prev && info.server && (prev.server !== info.server || prev.login !== info.login)) { MT5.ready = true; await brokerChanged(prev, info); }
+        // the account may have changed while the bridge was down — or while the app was closed (last account is kept on disk)
+        const prev = MT5.info || savedAccount(); MT5.info = info; MT5.ready = true; MT5.error = null;
+        if (prev && prev.server && info.server && (prev.server !== info.server || prev.login !== info.login)) await brokerChanged(prev, info);
+        saveAccount(info);
         applyOffset(info.offset);
         await refreshMT5Symbols();
         console.log(`MT5 bridge: ${info.company || ''} ${info.server || ''} #${info.login || ''}, ${MT5.symbols.size} symbols, server offset ${MT5.offset / 3600}h${MT5.offsetKnown ? '' : ' (not detected yet — market closed?)'}`);
@@ -287,6 +289,9 @@ setInterval(async () => {
 
 // ── broker / account switch: drop everything tied to the old account, move symbols to the same instrument at the new broker ──
 const brokerName = i => (i && i.server) || 'MT5';
+const ACCOUNT_FILE = path.join(HOME, 'mt5_account.json');
+function savedAccount() { try { const j = JSON.parse(fs.readFileSync(ACCOUNT_FILE, 'utf8')); return j && j.server ? j : null; } catch { return null; } }
+function saveAccount(i) { if (!i || !i.server) return; try { fs.writeFileSync(ACCOUNT_FILE, JSON.stringify({ server: i.server, login: i.login, at: new Date().toISOString() })); } catch { /* ignore */ } }
 async function brokerChanged(prev, info) {
   MT5.switching = true;
   try {
@@ -313,7 +318,7 @@ async function brokerChanged(prev, info) {
     for (const t of FW.tests.values()) if (t.state === 'running' && t.src === 'mt5' && t.broker && t.broker !== info.server) {
       t.state = 'stopped'; t.stopReason = 'broker'; t.lastError = `прерван сменой брокера: ${t.broker} → ${info.server}`; fwSave(t); ch.forwards.push(t.name);
     }
-    MT5.change = ch;
+    MT5.change = ch; saveAccount(info);
     console.log(`MT5: account changed ${brokerName(prev)} #…${String(prev.login || '').slice(-3)} → ${brokerName(info)} #…${String(info.login || '').slice(-3)}; caches cleared; moved ${ch.mapped.map(x => `${x.from}→${x.to}`).join(', ') || 'nothing'}${ch.ambiguous.length ? `; ask: ${ch.ambiguous.map(x => x.symbol).join(', ')}` : ''}${ch.forwards.length ? `; forward tests stopped: ${ch.forwards.length}` : ''}`);
     return ch;
   } finally { MT5.switching = false; }

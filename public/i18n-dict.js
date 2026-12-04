@@ -1266,6 +1266,8 @@ window.QL_I18N_DICT = {
   "Найди причину в коде и исправь так, чтобы на истории было то же, что видно на закрытии бара; потом снова проверь перерисовку.": ["Find the cause in the code and fix it so that history shows the same as what is visible at the bar's close; then run the repaint check again.", "Koddagi sababni toping va tarixda sham yopilganda ko'ringan narsa chiqadigan qilib tuzating; keyin qayta chizishni yana tekshiring."],
   "Разогрев": ["Warm-up", "Qizish"],
   "Брокер сменился": ["Broker changed", "Broker almashdi"],
+  "Символы другого брокера": ["Symbols from another broker", "Boshqa broker simvollari"],
+  "Выберите другой символ в поиске.": ["Pick another symbol in the search.", "Qidiruvda boshqa simvolni tanlang."],
   "список": ["watchlist", "ro'yxat"],
   "алерт": ["alert", "ogohlantirish"],
   "Выберите инструмент у нового брокера": ["Pick the instrument at the new broker", "Yangi brokerdagi instrumentni tanlang"],

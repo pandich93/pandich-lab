@@ -55,6 +55,15 @@ async def main():
             wl = await pg.evaluate("localStorage.getItem('ql.watchlist')")
             check('watchlist moved, crypto kept', wl == '["XAUUSD","EURUSD","BTCUSDT"]', wl)
             await pg.screenshot(path='/tmp/broker_after.png')
+            # app restarted with a chart symbol that only the other broker has (like a synthetic index)
+            await pg.evaluate("localStorage.setItem('ql.symbol', '\"SYNTH 600\"'); localStorage.setItem('ql.watchlist', '[\"EURUSD\"]'); localStorage.setItem('ql.mc', '{\"layout\":\"1\"}')")
+            await pg.reload(); await pg.wait_for_timeout(4000)
+            t2 = None
+            for _ in range(20):
+                t2 = await pg.evaluate("[...document.querySelectorAll('.bk-toast')].map(x => x.innerText).join(' || ')")
+                if t2: break
+                await pg.wait_for_timeout(500)
+            check('startup: symbol missing at this broker is reported', t2 and 'SYNTH 600' in t2 and 'BrokerB-Live' in t2, (t2 or '').replace('\n', ' | ')[:140])
             check('no page errors', not errs, '; '.join(errs)[:200])
             await b.close()
     finally:

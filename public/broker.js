@@ -34,10 +34,10 @@ async function moveAll(ps, from, to) {
   try { await api('/api/mt5/alias', { from, to }); } catch { /* server moves alerts on its own for unambiguous ones */ }
 }
 
-function toast(html) {
+function toast(html, title = 'Брокер сменился') {
   let host = document.querySelector('.wt-toasts'); if (!host) { host = document.createElement('div'); host.className = 'wt-toasts'; document.body.appendChild(host); }
   const d = document.createElement('div'); d.className = 'wt-toast bk-toast';
-  d.innerHTML = `<div class="wt-row"><b>${esc(T('Брокер сменился'))}</b><div class="spacer"></div><button>✕</button></div>${html}`;
+  d.innerHTML = `<div class="wt-row"><b>${esc(T(title))}</b><div class="spacer"></div><button>✕</button></div>${html}`;
   d.querySelector('button').onclick = () => d.remove(); host.prepend(d); setTimeout(() => d.remove(), 20000);
 }
 
@@ -60,30 +60,31 @@ function ask(items, server) {
   });
 }
 
-async function onChange(st) {
+async function onChange(st, startup = false) {
   if (busy) return; busy = true;
   try {
-    const ch = st.change || {};
+    const ch = (!startup && st.change) || {};
     await A.loadSymbols(); // the new broker's Market Watch
     const ps = places(), known = mtSyms();
     const need = [...new Set(ps.map(p => p.symbol.toUpperCase()))].filter(sy => !known.has(sy));
     const r = need.length ? await api('/api/mt5/map', { symbols: need }) : { items: [] };
     const moved = [], amb = new Map(), missing = [];
     for (const it of r.items || []) {
-      if (it.status === 'mapped') { await moveAll(ps, it.symbol, it.to); moved.push(`${it.symbol} → ${it.to}`); }
+      if (it.status === 'mapped') { await moveAll(ps, it.symbol, it.to); if (it.to.toUpperCase() !== it.symbol.toUpperCase()) moved.push(`${it.symbol} → ${it.to}`); }
       else if (it.status === 'ambiguous') amb.set(it.symbol, { symbol: it.symbol, candidates: it.candidates, where: ps.filter(p => p.symbol.toUpperCase() === it.symbol).map(p => p.where) });
       else if (it.status === 'missing') missing.push(it.symbol);
     }
     for (const x of ch.mapped || []) moved.push(`${x.from} → ${x.to} (${x.where.map(w => T(w === 'alert' ? 'алерт' : 'сигнал')).join(', ')})`);
     for (const x of ch.ambiguous || []) { const a = amb.get(x.symbol); if (a) a.where.push(...x.where.map(w => T(w === 'alert' ? 'алерт' : 'сигнал'))); else amb.set(x.symbol, { symbol: x.symbol, candidates: x.candidates, where: x.where.map(w => T(w === 'alert' ? 'алерт' : 'сигнал')) }); }
     for (const x of ch.missing || []) missing.push(x.symbol);
+    if (startup && !moved.length && !amb.size && !missing.length) return; // nothing saved under another broker
     // charts that kept their symbol (same name at both brokers) still show the old broker's bars: reload them
-    for (const p of ps) if (p.where !== T('список') && known.has(p.symbol.toUpperCase())) { try { await p.apply(p.symbol); } catch { /* cell gone */ } }
-    const from = ch.from && ch.from.server, to = st.server;
-    toast(`<div class="wt-meta" data-noi18n>${esc(from || '?')} → ${esc(to || '?')}</div>`
+    if (!startup) for (const p of ps) if (p.where !== T('список') && known.has(p.symbol.toUpperCase())) { try { await p.apply(p.symbol); } catch { /* cell gone */ } }
+    const from = startup ? null : ch.from && ch.from.server, to = st.server;
+    toast((startup ? `<div class="wt-meta" data-noi18n>${esc(to || '')}</div>` : `<div class="wt-meta" data-noi18n>${esc(from || '?')} → ${esc(to || '?')}</div>`)
       + (moved.length ? `<div class="wt-hit" data-noi18n>${moved.map(esc).join('<br>')}</div>` : '')
       + ((ch.forwards || []).length ? `<div class="wt-hit">${esc(T('Форвард-тесты остановлены (сделки разных брокеров не смешиваются)'))}: <span data-noi18n>${ch.forwards.map(esc).join(', ')}</span></div>` : '')
-      + (missing.length ? `<div class="wt-hit">${esc(T('Нет у нового брокера'))}: <span data-noi18n>${[...new Set(missing)].map(esc).join(', ')}</span></div>` : ''));
+      + (missing.length ? `<div class="wt-hit">${esc(T('Нет у нового брокера'))}: <span data-noi18n>${[...new Set(missing)].map(esc).join(', ')}</span>. ${esc(T('Выберите другой символ в поиске.'))}</div>` : ''), startup ? 'Символы другого брокера' : 'Брокер сменился');
     log(`Брокер: ${from || '?'} → ${to || '?'}${moved.length ? '; ' + moved.join(', ') : ''}${amb.size ? '; выбрать: ' + [...amb.keys()].join(', ') : ''}`);
     if (amb.size) for (const c of await ask([...amb.values()], to)) await moveAll(places(), c.from, c.to);
   } finally { busy = false; }
@@ -93,8 +94,10 @@ async function poll() {
   let st; try { st = await fetch('/api/mt5/state').then(x => x.json()); } catch { return; }
   if (!st || !st.ok) return;
   const btn = $('mt5Re'); if (btn) btn.classList.toggle('hidden', !(st.ready || st.error));
-  if (epoch === null) { epoch = st.epoch; return; }
-  if (st.epoch !== epoch) { epoch = st.epoch; await onChange(st); }
+  // a switch the browser hasn't handled yet — also one that happened while the app was closed (seen at server start)
+  const seen = store.get('ql.broker.seen', 0), fresh = st.change && st.change.at && st.change.at !== seen;
+  if (epoch === null) { epoch = st.epoch; if (!fresh) { if (st.ready) await onChange(st, true); return; } } // startup: symbols saved under another broker
+  if (st.epoch !== epoch || fresh) { epoch = st.epoch; if (st.change) store.set('ql.broker.seen', st.change.at); await onChange(st); }
 }
 
 async function reconnect() {

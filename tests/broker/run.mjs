@@ -53,6 +53,15 @@ try {
   check('forward test resumes on its own broker', rs2.ok, rs2.ok ? 'running' : rs2.error);
   const logl = out.split('\n').filter(l => /account changed/.test(l));
   check('one log line per switch, login masked', logl.length >= 2 && logl.every(l => /#…\d{3}\b/.test(l) && !/11111111|22222222/.test(l)), logl[0] ? logl[0].slice(0, 160) : 'no line');
+  // the app is closed, the user switches the terminal, the app starts again: the last account is kept on disk
+  srv.kill(); await wait(500); setAcc('B');
+  const srv2 = spawn(process.execPath, ['server.mjs'], { cwd: ROOT, env: { ...process.env, PORT: String(port + 1), QL_HOME: home, MT5: '1', MOCK: '0', QL_PYTHON: `${process.execPath} ${path.join(HERE, 'fake-bridge.mjs')}`, FAKE_MT5_STATE: stateF, QL_MT5_POLL_MS: '1500' }, stdio: 'ignore' });
+  try {
+    const U2 = `http://127.0.0.1:${port + 1}`;
+    for (let i = 0; i < 60; i++) { try { if ((await fetch(U2 + '/api/config')).ok) break; } catch { /* starting */ } await wait(300); }
+    let s2; for (let i = 0; i < 30; i++) { s2 = await fetch(U2 + '/api/mt5/state').then(r => r.json()); if (s2.ready) break; await wait(300); }
+    check('switch while the app was closed is noticed at start', s2.epoch === 1 && s2.change && s2.change.from.server === 'BrokerA-Demo' && s2.server === 'BrokerB-Live', `epoch ${s2.epoch}, ${s2.change && s2.change.from.server} → ${s2.server}`);
+  } finally { srv2.kill(); }
 } catch (e) { check('test ran', false, e.stack); }
 finally { srv.kill(); }
 console.log(`\n${rows.filter(Boolean).length}/${rows.length} passed`); process.exitCode = rows.every(Boolean) ? 0 : 1;
