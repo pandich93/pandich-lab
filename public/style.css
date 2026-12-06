@@ -999,7 +999,7 @@ body.embed .rp-bar .rp-lbl, body.embed .rp-bar .rp-sep{display:none}
 .sr-st{position:relative;display:flex;justify-content:space-between;padding:5px 10px;border:1px solid var(--line);border-radius:6px;font-size:12px;overflow:hidden}
 .sr-st span,.sr-st b{position:relative}
 .sr-bar{position:absolute;left:0;top:0;bottom:0;background:rgba(41,98,255,.16)}
-.sr-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px}
+.sr-cards{display:grid;grid-template-columns:1fr;gap:10px}
 .sr-card{border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--panel2)}
 .sr-card-h{display:flex;justify-content:space-between;gap:8px;align-items:center}
 .sr-badge{font-size:11px;padding:2px 8px;border-radius:10px;border:1px solid var(--line)}

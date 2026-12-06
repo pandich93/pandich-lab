@@ -48,7 +48,8 @@ const out = r => { console.log(clip(r.ok ? r.summary : `ERROR: ${r.error}`)); pr
 const [cmd, ...rest] = argv;
 try {
   if (cmd === 'attempt' && rest[0]) { // auto-search: one strategy on the development data
-    out(await post('/api/agent/attempt', { code: fs.readFileSync(path.resolve(rest[0]), 'utf8'), logic: rest.slice(1).join(' ') }));
+    const gi = rest.indexOf('--grid'), grid = gi >= 0 ? rest.slice(gi + 1).join(' ') : null;
+    out(await post('/api/agent/attempt', { code: fs.readFileSync(path.resolve(rest[0]), 'utf8'), logic: rest.slice(1, gi >= 0 ? gi : undefined).join(' '), grid }));
   } else if (cmd === 'run' && rest[0]) {
     out(await post('/api/agent/run', { code: fs.readFileSync(path.resolve(rest[0]), 'utf8') }));
   } else if (cmd === 'chart' && rest[0]) {

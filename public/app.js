@@ -1352,7 +1352,11 @@ async function send(text, opts = {}) {
   // a YouTube link always gets a fresh chat: an old conversation makes Panda reuse an earlier (possibly wrong) formalisation
   if (YT_LINK.test(text) && msgs.querySelector('.msg')) { await newChat(); addMsg('note', esc(tPop('Новый чат: видео разбирается с нуля. Прошлый разговор — в истории.'))); }
   // «Автопоиск»: the request opens the search plan (time, attempts, criteria); nothing goes to Panda's chat
-  if (curTask === 'search' && window.QLSearch) { const CI0 = chatTarget().info(); $('prompt').value = ''; autoGrow(); window.QLSearch.plan(text, CI0); return; }
+  if (curTask === 'search' && window.QLSearch) {
+    const C0 = chatTarget(), files = S.attach.filter(a => a.kind === 'pine').map(a => ({ name: a.name, code: a.text }));
+    S.attach = []; renderAttach(); $('prompt').value = ''; autoGrow();
+    window.QLSearch.plan(text, C0.info(), { selected: C0.selected(), files }); return;
+  }
   const atts = S.attach.slice(); S.attach = []; renderAttach();
   const C = chatTarget(), CI = C.info(), local = C === CELL_API;
   if ((opts.snap || TASKS[curTask].snap) && !atts.some(a => a.chart)) { try { atts.unshift({ kind: 'image', label: `${CI.symbol} ${CI.interval}`, dataUrl: C.snapshot(), chart: true }); } catch (e) { log('snapshot: ' + e.message); } }

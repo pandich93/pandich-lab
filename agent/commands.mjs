@@ -60,7 +60,7 @@ Statuses: MATCH (same direction, entry ≤ 0.5 ATR), NEAR (≤ 2 ATR), FAR, OPPO
   // ── research & memory ──
   { name: 'research-plan', group: 'Research', usage: 'research-plan --file work/research.json', summary: 'register research ideas before testing (frozen from then on; "append": true adds one — a derived idea also needs "parent" and "why"). See research.md.' },
   { name: 'research-skip', group: 'Research', usage: 'research-skip <id> <reason>', summary: 'mark an idea as not testable / skipped.' },
-  { name: 'attempt', group: 'Research', usage: 'attempt <file.pine> "<one-line logic>"', summary: 'auto-search turn only: score one strategy on the development data against the search criteria (see autosearch.md).' },
+  { name: 'attempt', group: 'Research', usage: 'attempt <file.pine> "<one-line logic>" [--grid \'{"<input title>":[v1,v2],…}\']', summary: 'auto-search turn only: score one strategy (or up to 12 parameter sets of it) on the development data against the search criteria (see autosearch.md).' },
   { name: 'research-note', group: 'Research', usage: 'research-note <id> <lesson>', summary: 'after an idea\'s validation: what the result says about its mechanism (hypothesis journal, stamped with the trial count).' },
   { name: 'research-summary', group: 'Research', usage: 'research-summary', summary: 'table idea → verdict with the shared trial count and the hypothesis journal.' },
   { name: 'youtube', group: 'Research', usage: 'youtube <link>', summary: 'reads a YouTube video (description, chapters, transcript) and watches it (12–24 key frames) into work/video_<id>.md. See video.md.' },

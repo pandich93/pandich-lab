@@ -12,7 +12,7 @@ import { buildReport, tradeCost, pnlScale, metrics as valMetrics } from './valid
 import { baseline as fwBaseline, compare as fwCompare, summarizeForward, RULES as FW_RULES } from './forward.mjs';
 import { makeRepaintTracker, lintRepaint, summarizeRepaint, compareWarmup } from './repaint.mjs';
 import { archiveInstrument, archiveBars, archiveRange } from './history.mjs';
-import { DEV_SHARE, HOLD_MAX, PER_TURN, CRITERIA, normCriteria, holdCriteria, splitBars, evaluate, gates, closeness, firstFail, brief, familyOf } from './search.mjs';
+import { DEV_SHARE, HOLD_MAX, PER_TURN, CRITERIA, PRESETS, GRID_MAX, normCriteria, holdCriteria, splitBars, evaluate, gates, closeness, firstFail, brief, familyOf, guardFails, gridCells } from './search.mjs';
 import { createRequire } from 'node:module';
 const PCore = createRequire(import.meta.url)('./public/profile-core.js'); // Market Profile (shared with the chart)
 
@@ -916,16 +916,18 @@ function srView(S, full = false) {
   const A = S.attempts || [], cnt = st => A.filter(a => a.stage === st).length;
   const funnel = { attempts: A.length, errors: cnt('error'), devFail: cnt('dev-fail'), devPass: A.filter(a => a.devPass).length, repaint: cnt('repaint'), holdFail: cnt('hold-fail'), holdSpent: cnt('hold-spent'), holdPass: A.filter(a => a.holdPass).length, passed: A.filter(a => a.passed).length };
   const failBy = {}; for (const a of A) if (a.stage === 'dev-fail' && a.failKey) failBy[a.failKey] = (failBy[a.failKey] || 0) + 1;
-  const v = { id: S.id, task: S.task, symbol: S.symbol, interval: S.interval, direction: S.direction, style: S.style, model: S.model, limits: S.limits, criteria: S.criteria, holdCriteria: S.holdCriteria,
+  const v = { id: S.id, task: S.task, preset: S.preset || 'normal', base: S.base ? { kind: S.base.kind, name: S.base.name, isStrategy: S.base.isStrategy } : null, trials: S.trials || 0, symbol: S.symbol, interval: S.interval, direction: S.direction, style: S.style, model: S.model, limits: S.limits, criteria: S.criteria, holdCriteria: S.holdCriteria,
     state: S.state, note: S.note || '', stopReason: S.stopReason || '', created: S.created, elapsedMs: srElapsed(S), holdLooks: S.holdLooks, holdMax: HOLD_MAX, devShare: S.devShare, bars: S.bars, broker: S.broker, costsNote: S.costsNote,
     funnel, failBy, turns: S.turns || 0, feed: (S.feed || []).slice(-12) };
-  v.attempts = A.map(a => ({ n: a.n, title: a.title, logic: a.logic, stage: a.stage, fail: a.fail, score: a.score, dev: a.dev, hold: a.hold, devPass: a.devPass, holdPass: a.holdPass, passed: a.passed, validation: a.validation, error: a.error, at: a.at,
+  v.attempts = A.map(a => ({ n: a.n, title: a.title, logic: a.logic, inputs: a.inputs, cellsN: a.cells ? a.cells.length : 1, stage: a.stage, fail: a.fail, score: a.score, dev: a.dev, hold: a.hold, devPass: a.devPass, holdPass: a.holdPass, passed: a.passed, validation: a.validation, error: a.error, at: a.at,
     ...(full || a.holdPass ? { eqDev: a.eqDev, eqHold: a.eqHold, gates: a.gates, holdGates: a.holdGates } : {}) }));
   return v;
 }
 function srFeed(S, text) { (S.feed ||= []).push({ t: Date.now(), text: String(text).slice(0, 300) }); if (S.feed.length > 60) S.feed = S.feed.slice(-60); }
 const srDown = (eq, n = 160) => { if (eq.length <= n) return eq; const out = []; for (let i = 0; i < n; i++) out.push(eq[Math.round(i * (eq.length - 1) / (n - 1))]); return out; };
-const srRound = m => ({ n: m.n, net: +(+m.net).toFixed(2), pf: Number.isFinite(m.pf) ? +m.pf.toFixed(3) : (m.pf === Infinity ? 'inf' : null), ddPct: Number.isFinite(m.ddPct) ? +m.ddPct.toFixed(2) : null, sharpe: Number.isFinite(m.sharpe) ? +m.sharpe.toFixed(3) : null, win: Number.isFinite(m.win) ? +(m.win * 100).toFixed(1) : null, years: +(+m.years).toFixed(2) });
+const r2 = (v, d = 2) => (Number.isFinite(v) ? +(+v).toFixed(d) : null);
+const srRound = m => ({ n: m.n, net: +(+m.net).toFixed(2), pf: Number.isFinite(m.pf) ? +m.pf.toFixed(3) : (m.pf === Infinity ? 'inf' : null), ddPct: r2(m.ddPct), sharpe: r2(m.sharpe, 3), win: Number.isFinite(m.win) ? +(m.win * 100).toFixed(1) : null, years: +(+m.years).toFixed(2),
+  avgWin: r2(m.avgWin), avgLoss: r2(m.avgLoss), payoff: m.payoff === Infinity ? 'inf' : r2(m.payoff), expectancy: r2(m.expectancy, 3), expR: r2(m.expR, 3), worst: r2(m.worst) });
 const tradesOf = res => res.strategy.closedtrades.filter(t => t.exit_time).map(t => ({ et: t.entry_time, xt: t.exit_time, size: t.size, ep: t.entry_price, xp: t.exit_price, profit: t.profit }));
 
 // bars, the 70/30 split and the costs — once per run (and again after a restart: the split stays at the stored date)
@@ -951,55 +953,86 @@ async function srPrepare(S) {
   S._ctx = { days: [...new Set(S._bars.map(b => Math.floor(b.openTime / 86400000)))], ann: annFor(src) };
 }
 
-async function srAttempt(S, st, code, logic) {
+async function srAttempt(S, st, code, logic, grid) {
   const n = S.attempts.length + 1, title = pineTitle(code) || `A${n}`;
   const a = { n, at: Date.now(), title, logic: String(logic || '').slice(0, 240), family: familyOf(title, logic), stage: 'running', score: 0 };
   try { fs.mkdirSync(srDir(S.id), { recursive: true }); fs.writeFileSync(path.join(srDir(S.id), `A${n}.pine`), code, 'utf8'); } catch { /* keep going */ }
-  S.attempts.push(a); S.trials = S.attempts.length;
+  S.attempts.push(a);
   try {
-    const res = await runPine({ code, symbol: S.symbol, interval: S.interval, barsIn: S._dev });
-    if (!res.strategy) throw new Error('скрипт не вернул сделок strategy()');
-    const capital = res.strategy.initial_capital || 10000, trades = tradesOf(res);
-    const wrongDir = S.direction === 'long' ? trades.some(t => t.size < 0) : S.direction === 'short' ? trades.some(t => t.size > 0) : false;
-    const ev = evaluate(trades, { from: S.bars.devFrom, to: S.bars.holdFrom, costs: S._costs, days: S._ctx.days, ann: S._ctx.ann, capital });
-    a.capital = capital; a.dev = srRound(ev.m); a.gates = gates(ev.val, S.criteria); a.score = closeness(a.gates); a.eqDev = srDown(ev.eq);
-    if (wrongDir) a.gates.unshift({ k: 'dir', ok: false, v: null, need: null, text: `направление: есть сделки ${S.direction === 'long' ? 'в шорт' : 'в лонг'}` });
+    // grid: input titles / variable names → the script's input ids; ≤ GRID_MAX sets, every set is a trial
+    let cells = [{}];
+    if (grid && Object.keys(grid).length) {
+      let meta = []; try { meta = new Indicator(code).getInputsMeta(); } catch (e) { throw new Error(`compile: ${e.message}`); }
+      const g = {};
+      for (const [k, vs] of Object.entries(grid)) {
+        const m = meta.find(x => x.varId === k || x.title === k || x.name === k);
+        if (!m) throw new Error(`grid: no input "${k}". Inputs: ${meta.map(x => x.title || x.name).join('; ')}`);
+        g[m.title || m.name || k] = { id: m.varId || m.id || m.title, values: (Array.isArray(vs) ? vs : [vs]).map(v => (m.type === 'int' ? Math.round(Number(v)) : v)) };
+      }
+      cells = gridCells(Object.fromEntries(Object.entries(g).map(([k, x]) => [k, x.values])));
+      if (cells.length > GRID_MAX) throw new Error(`grid: ${cells.length} sets, the limit is ${GRID_MAX}`);
+      a.grid = Object.fromEntries(Object.entries(g).map(([k, x]) => [k, x.values])); a.gridIds = Object.fromEntries(Object.entries(g).map(([k, x]) => [k, x.id]));
+    }
+    const runs = [];
+    for (const cell of cells) {
+      const inputs = {}; for (const [k, v] of Object.entries(cell)) inputs[a.gridIds[k]] = v;
+      S.trials = (S.trials || 0) + 1;
+      try {
+        const res = await runPine({ code, symbol: S.symbol, interval: S.interval, barsIn: S._dev, inputs });
+        if (!res.strategy) throw new Error('скрипт не вернул сделок strategy()');
+        const capital = res.strategy.initial_capital || 10000, trades = tradesOf(res);
+        const wrongDir = S.direction === 'long' ? trades.some(t => t.size < 0) : S.direction === 'short' ? trades.some(t => t.size > 0) : false;
+        const ev = evaluate(trades, { from: S.bars.devFrom, to: S.bars.holdFrom, costs: S._costs, days: S._ctx.days, ann: S._ctx.ann, capital });
+        const gs = gates(ev.val, S.criteria);
+        if (S.guards) gs.unshift(...guardFails(ev.trades));
+        if (wrongDir) gs.unshift({ k: 'dir', ok: false, v: null, need: null, text: `направление: есть сделки ${S.direction === 'long' ? 'в шорт' : 'в лонг'}` });
+        runs.push({ cell, inputs, capital, m: ev.m, eq: ev.eq, gates: gs, score: closeness(gs.filter(g => g.k in CRITERIA)) - (gs.some(g => !g.ok && !(g.k in CRITERIA)) ? 50 : 0), pass: gs.every(g => g.ok) });
+      } catch (e) { runs.push({ cell, inputs, error: String(e.message || e).slice(0, 200), score: -1, pass: false }); }
+    }
+    const ok = runs.filter(r => !r.error);
+    if (!ok.length) throw new Error(runs[0].error);
+    const best = [...ok].sort((x, y) => (y.pass - x.pass) || (y.score - x.score))[0];
+    a.inputs = best.cell; a.runInputs = best.inputs; a.capital = best.capital;
+    a.dev = srRound(best.m); a.gates = best.gates; a.score = Math.max(0, best.score); a.eqDev = srDown(best.eq);
+    if (cells.length > 1) a.cells = runs.map(r => ({ inputs: r.cell, score: r.score, pass: r.pass, fail: r.error ? 'ошибка' : (firstFail(r.gates) || {}).text || '', win: r.m ? r2(r.m.win * 100, 1) : null, pf: r.m && Number.isFinite(r.m.pf) ? r2(r.m.pf, 2) : null, n: r.m ? r.m.n : 0 }));
     const f = firstFail(a.gates);
     if (f) { a.stage = 'dev-fail'; a.fail = f.text; a.failKey = f.k; }
     else { a.stage = 'dev-pass'; a.devPass = true; S._queue = (S._queue || Promise.resolve()).then(() => srFinalist(S, a, code)).catch(e => { a.stage = 'error'; a.error = e.message; srSave(S); }); }
   } catch (e) { a.stage = 'error'; a.error = String(e.message || e).slice(0, 300); }
-  srFeed(S, `#${n} ${title}: ${a.error ? 'ошибка — ' + a.error : a.fail ? 'не прошла — ' + a.fail : 'прошла критерии на данных разработки → проверка на отложенных'}`);
+  srFeed(S, `#${n} ${title}${a.cells ? ` (${a.cells.length} наборов)` : ''}: ${a.error ? 'ошибка — ' + a.error : a.fail ? 'не прошла — ' + a.fail : 'прошла критерии на данных разработки → проверка на отложенных'}`);
   srSave(S);
   const G = (a.gates || []).map(g => `${g.ok ? '✓' : '✗'} ${g.text}`).join('; ');
+  const cellsTxt = a.cells ? `\nGrid ${a.cells.length} sets (each a trial): ` + a.cells.map(c => `${JSON.stringify(c.inputs)} → ${c.pass ? 'PASS' : c.fail} [win ${c.win}%, PF ${c.pf}, ${c.n} tr]`).join(' | ') : '';
   return a.error ? `#${n} ${title}: ERROR ${a.error}`
-    : `#${n} ${title} — development data ${iso(S.bars.devFrom * 1000).slice(0, 10)}…${iso(S.bars.holdFrom * 1000).slice(0, 10)}: ${a.dev.n} trades, net ${a.dev.net}, PF ${a.dev.pf}, max DD ${a.dev.ddPct}%, Sharpe ${a.dev.sharpe}, win ${a.dev.win}%.\nCriteria: ${G}.\n`
+    : `#${n} ${title}${a.cells ? ' best set ' + JSON.stringify(a.inputs) : ''} — development data ${iso(S.bars.devFrom * 1000).slice(0, 10)}…${iso(S.bars.holdFrom * 1000).slice(0, 10)}: ${a.dev.n} trades, win ${a.dev.win}%, avg win ${a.dev.avgWin}, avg loss ${a.dev.avgLoss} (loss/win ${a.dev.payoff}), expectancy ${a.dev.expectancy}/trade, net ${a.dev.net}, PF ${a.dev.pf}, max DD ${a.dev.ddPct}%, Sharpe ${a.dev.sharpe}.\nCriteria: ${G}.${cellsTxt}\n`
       + (a.devPass ? `PASSED every criterion → queued for the repaint check and the held-out check (opening ${S.holdLooks + 1} of ${HOLD_MAX}); you will see pass / fail in the next brief.` : `FAILED: ${a.fail}. Closeness score ${a.score}/100.`)
-      + `\nAttempts used: ${S.attempts.length}/${S.limits.attempts}; this turn: ${st.turnAttempts}/${PER_TURN}.`;
+      + `\nAttempts used: ${S.attempts.length}/${S.limits.attempts}; this turn: ${st.turnAttempts}/${PER_TURN}; trials so far: ${S.trials}.`;
 }
 const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 
 // a candidate that passed on development data: repaint → held-out (pass/fail, ≤ HOLD_MAX openings) → full validation with every attempt counted
 async function srFinalist(S, a, code) {
   const wait = async job => { while (job.state === 'running') await new Promise(r => setTimeout(r, 500)); return job; };
-  const rj = await wait(startRepaint({ code, symbol: S.symbol, interval: S.interval, check: 120 }));
+  const rj = await wait(startRepaint({ code, symbol: S.symbol, interval: S.interval, check: 120, inputs: a.runInputs || {} }));
   if (rj.state === 'done' && rj.report && ['repaints', 'error'].includes(rj.report.verdict.code)) {
     a.stage = 'repaint'; a.fail = `перерисовка: ${rj.report.verdict.title}`; srFeed(S, `#${a.n}: ${a.fail} — отклонена`); srSave(S); return;
   }
   if (S.holdLooks >= HOLD_MAX) { a.stage = 'hold-spent'; a.fail = 'отложенные данные израсходованы'; srFeed(S, `#${a.n}: прошла критерии, но отложенные данные уже открывались ${HOLD_MAX} раз`); srSave(S); return; }
   S.holdLooks++; a.holdLook = S.holdLooks;
-  const res = await runPine({ code, symbol: S.symbol, interval: S.interval, barsIn: S._bars });
+  const res = await runPine({ code, symbol: S.symbol, interval: S.interval, barsIn: S._bars, inputs: a.runInputs || {} });
   const ev = evaluate(tradesOf(res), { from: S.bars.holdFrom, to: S.bars.holdTo, entryFrom: S.bars.holdFrom, costs: S._costs, days: S._ctx.days, ann: S._ctx.ann, capital: res.strategy.initial_capital || 10000 });
-  a.hold = srRound(ev.m); a.holdGates = gates(ev.val, S.holdCriteria); a.eqHold = srDown(ev.eq);
+  a.hold = srRound(ev.m); a.holdGates = gates(ev.val, S.holdCriteria); if (S.guards) a.holdGates.unshift(...guardFails(ev.trades)); a.eqHold = srDown(ev.eq);
   const f = firstFail(a.holdGates);
   if (f) { a.stage = 'hold-fail'; a.fail = `отложенные: ${f.text}`; srFeed(S, `#${a.n}: не выдержала отложенные данные (${f.text})`); srSave(S); return; }
   a.stage = 'hold-pass'; a.holdPass = true; srFeed(S, `#${a.n}: выдержала отложенные данные → полная проверка (регион, walk-forward, CPCV, Монте-Карло)`); srSave(S);
   // full validation: a small grid around the defaults (±20% of the first two numeric inputs), every attempt of this search in the deflation
   let meta = []; try { meta = new Indicator(code).getInputsMeta(); } catch { /* compiled above */ }
   const num = meta.filter(m => (m.type === 'int' || m.type === 'float') && Number.isFinite(Number(m.defval))).slice(0, 2);
-  const axes = num.length ? num.map(m => { const v = Number(m.defval), vs = [v * 0.8, v, v * 1.2].map(x => (m.type === 'int' ? Math.max(1, Math.round(x)) : +x.toPrecision(4))); return { key: m.varId || m.id || m.title, label: m.title || m.name, values: [...new Set(vs)] }; })
+  const ri = a.runInputs || {};
+  const axes = num.length ? num.map(m => { const id = m.varId || m.id || m.title, v = Number(id in ri ? ri[id] : m.defval), vs = [v * 0.8, v, v * 1.2].map(x => (m.type === 'int' ? Math.max(1, Math.round(x)) : +x.toPrecision(4))); return { key: m.varId || m.id || m.title, label: m.title || m.name, values: [...new Set(vs)] }; })
     : [{ key: (meta[0] && (meta[0].varId || meta[0].id || meta[0].title)) || 'x', label: 'по умолчанию', values: [meta[0] ? meta[0].defval : 0] }];
   try {
-    const vj = await wait(startValidation({ code, symbol: S.symbol, interval: S.interval, bars: S._bars.length, axes, costs: { spread: null, slip: S._costs.slip, commPct: S._costs.commPct }, trialsExtra: S.attempts.length }));
+    const vj = await wait(startValidation({ code, symbol: S.symbol, interval: S.interval, bars: S._bars.length, axes, baseInputs: ri, costs: { spread: null, slip: S._costs.slip, commPct: S._costs.commPct }, trialsExtra: S.trials || S.attempts.length }));
     if (vj.state !== 'done') throw new Error(vj.error || vj.state);
     const r = vj.report; try { fs.writeFileSync(path.join(srDir(S.id), `A${a.n}.report.json`), JSON.stringify(r)); } catch { /* keep in memory */ }
     a.validation = { verdict: r.verdict, regionMean: r.region ? r.region.mean : null, regionSE: r.region ? r.region.se : null, dsr: r.dsr ? r.dsr.deflated : null, trials: r.trials, cpcv: r.cpcv ? { median: r.cpcv.pathMedian, pbo: r.cpcv.pbo } : null };
@@ -1031,6 +1064,7 @@ async function srLoop(S) {
     srFeed(S, `Данные: ${S.bars.total} баров, разработка ${S.bars.devBars}, отложено ${S.bars.holdBars}. Издержки: ${S.costsNote}.`);
     while (S.state === 'running') {
       const out = srBudgetLeft(S); if (out) { S.stopReason = out; break; }
+      if (S.base && S.base.file) { try { fs.copyFileSync(path.join(srDir(S.id), 'base.pine'), path.join(HOME, 'agent', S.base.file)); } catch (e) { srFeed(S, `основа: ${e.message}`); } }
       const sid = `search-${S.id}-${(S.turns = (S.turns || 0) + 1)}`;
       const st = { search: S.id, turnAttempts: 0, ccSession: null };
       live.set(sid, st); SR.turnSid.set(S.id, sid);
@@ -1067,13 +1101,26 @@ function srStart(b) {
   if (!symbol || !interval) throw new Error('Нет символа или таймфрейма');
   const task = String(b.task || '').trim().slice(0, 600); if (!task) throw new Error('Опишите, что искать');
   const minutes = Math.max(5, Math.min(8 * 60, Number(b.minutes) || 120)), attempts = Math.max(3, Math.min(300, Number(b.attempts) || 60));
-  const criteria = normCriteria(b.criteria || {});
+  const preset = PRESETS[b.preset] ? b.preset : 'normal';
+  // the plan sends every criterion (off = ''); a criterion it leaves out is off — the preset's own list when none is given
+  let criteria = normCriteria(b.criteria && typeof b.criteria === 'object' ? b.criteria : PRESETS[preset].criteria, false);
+  if (preset === 'winrate') for (const k of PRESETS.winrate.locked) if (!(k in criteria)) criteria[k] = PRESETS.winrate.criteria[k]; // these stay on
+  let base = null;
+  if (b.base && (b.base.code || b.base.kind === 'idea')) {
+    const code = String(b.base.code || '').slice(0, 200000);
+    base = { kind: ['script', 'file', 'idea'].includes(b.base.kind) ? b.base.kind : 'file', name: String(b.base.name || 'base').slice(0, 80), isStrategy: /^\s*strategy\s*\(/m.test(code), hasCode: !!code };
+    if (code) { if (!/^\s*(indicator|strategy|study)\s*\(/m.test(code)) throw new Error('Основа: это не Pine-скрипт (нет indicator() / strategy())'); base._code = code; }
+  }
   const S = { id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), created: Date.now(), task, symbol, interval,
     direction: ['long', 'short'].includes(b.direction) ? b.direction : 'both', style: String(b.style || '').slice(0, 80),
     model: CFG.models.includes(b.model) ? b.model : (CFG.models.includes('sonnet') ? 'sonnet' : CFG.defaultModel),
-    limits: { minutes, attempts }, criteria, holdCriteria: holdCriteria(criteria, DEV_SHARE), devShare: DEV_SHARE, stopOnPass: b.stopOnPass !== false, telegram: b.telegram !== false,
+    limits: { minutes, attempts }, criteria, holdCriteria: holdCriteria(criteria, DEV_SHARE), preset, guards: preset === 'winrate', devShare: DEV_SHARE, stopOnPass: b.stopOnPass !== false, telegram: b.telegram !== false,
     wantBars: Math.max(2000, Math.min(VAL_MAX_BARS, Number(b.bars) || 20000)),
     state: 'starting', attempts: [], trials: 0, holdLooks: 0, turns: 0, elapsedMs: 0, feed: [] };
+  if (base) {
+    S.base = { kind: base.kind, name: base.name, isStrategy: base.isStrategy, file: base.hasCode ? `work/base_${S.id}.pine` : null, code: base.hasCode };
+    if (base._code) { fs.mkdirSync(srDir(S.id), { recursive: true }); fs.writeFileSync(path.join(srDir(S.id), 'base.pine'), base._code, 'utf8'); }
+  }
   SR.map.set(S.id, S); srSave(S);
   srLoop(S).catch(e => console.log(`search: ${e.message}`));
   return S;
@@ -3332,11 +3379,13 @@ const server = http.createServer(async (req, res) => {
       const code = String(b.code || '');
       if (!/^\s*strategy\s*\(/m.test(code)) return sendJSON(res, 200, { ok: false, error: 'not a strategy(): every attempt is a complete Pine v6 strategy with entries and exits' });
       st.turnAttempts++;
-      try { return sendJSON(res, 200, { ok: true, summary: await srAttempt(S, st, code, b.logic) }); }
+      let grid = null;
+      if (b.grid) { try { grid = typeof b.grid === 'string' ? JSON.parse(b.grid) : b.grid; } catch { st.turnAttempts--; return sendJSON(res, 200, { ok: false, error: 'grid: not valid JSON, e.g. --grid \'{"TP ATR":[0.5,1,1.5],"SL ATR":[1,2]}\'' }); } }
+      try { return sendJSON(res, 200, { ok: true, summary: await srAttempt(S, st, code, b.logic, grid) }); }
       catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
     }
     // the app's auto-search screen
-    if (req.method === 'GET' && url.pathname === '/api/search') return sendJSON(res, 200, { ok: true, criteria: Object.fromEntries(Object.entries(CRITERIA).map(([k, d]) => [k, { label: d.label, dir: d.dir, def: d.def, step: d.step, hint: d.hint }])), devShare: DEV_SHARE, holdMax: HOLD_MAX, models: CFG.models, searches: srList().slice(0, 30).map(S => srView(S)) });
+    if (req.method === 'GET' && url.pathname === '/api/search') return sendJSON(res, 200, { ok: true, criteria: Object.fromEntries(Object.entries(CRITERIA).map(([k, d]) => [k, { label: d.label, dir: d.dir, def: d.def, step: d.step, hint: d.hint }])), devShare: DEV_SHARE, holdMax: HOLD_MAX, gridMax: GRID_MAX, presets: PRESETS, models: CFG.models, searches: srList().slice(0, 30).map(S => srView(S)) });
     if (req.method === 'POST' && url.pathname === '/api/search/start') {
       if (!localOrigin(req)) return sendJSON(res, 403, { error: 'forbidden origin' });
       if (CFG.backend === 'api') return sendJSON(res, 200, { ok: false, error: 'Автопоиск работает с Claude Code (подписка); в режиме API-ключа он не включён.' });

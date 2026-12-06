@@ -14,17 +14,26 @@ const n2 = (v, d = 2) => (v === null || v === undefined || v === '' ? '—' : v 
 async function catalog() { if (!CAT) CAT = await fetch('/api/search').then(r => r.json()); return CAT; }
 
 // ── plan: the three questions as choices + budget + criteria; nothing runs before «Запустить» ──
-async function plan(text, info) {
+async function plan(text, info, src = {}) {
   const c = await catalog(), m = $('modal'), box = $('modalBox'); if (!m || !box) return;
   const sym = (info && info.symbol) || S.symbol, tf = (info && info.interval) || S.interval;
   const chips = (name, opts, def) => `<div class="sr-chips" data-name="${name}">${opts.map(([v, l]) => `<button type="button" class="ind-btn sr-chip${v === def ? ' on' : ''}" data-v="${esc(v)}">${esc(T(l))}</button>`).join('')}</div>`;
   const crit = Object.entries(c.criteria).map(([k, d]) => `<div class="sr-crit"><label><input type="checkbox" data-k="${k}"${d.def !== null ? ' checked' : ''}> ${esc(T(d.label))}</label>
-    ${k === 'net' ? '' : `<span class="sr-op">${d.dir === 'min' ? '≥' : '≤'}</span><input type="number" data-v="${k}" step="${d.step}" value="${d.def ?? (k === 'win' ? 45 : '')}">`}
+    ${k === 'net' ? '' : `<span class="sr-op">${d.dir === 'min' ? '≥' : '≤'}</span><input type="number" data-v="${k}" step="${d.step}" value="${d.def ?? (k === 'win' ? 45 : k === 'payoff' ? 6 : '')}">`}
     <div class="muted sr-hint">${esc(T(d.hint))}</div></div>`).join('');
+  // the base: the selected script on the chart, an attached .pine, or just the idea in the text
+  const bases = [['', 'Новые идеи (без основы)']];
+  if (src.selected && src.selected.code) bases.push(['script', `${T('Скрипт на графике')}: ${src.selected.name}`]);
+  (src.files || []).forEach((f, i) => bases.push([`file:${i}`, `${T('Файл')}: ${f.name}`]));
+  bases.push(['idea', 'Вариации идеи из текста']);
+  const defBase = src.files && src.files.length ? 'file:0' : '';
   box.classList.add('sr-plan');
   box.innerHTML = `<h3>${esc(T('Автопоиск стратегий'))} <span class="muted" data-noi18n>${esc(sym)} ${esc(tf)}</span></h3>
     <div class="muted sr-hint">${esc(T('Panda будет сама писать и переписывать стратегии, а приложение — проверять каждую. Последние 30% истории отложены: их открывают только для кандидатов, прошедших все критерии, и не больше 5 раз. Окно можно закрыть — поиск продолжится.'))}</div>
     <label class="sr-lbl">${esc(T('Что искать'))}</label><textarea id="srTask" rows="2">${esc(text || '')}</textarea>
+    <label class="sr-lbl">${esc(T('Что гонять'))}</label>${chips('base', bases, defBase)}
+    <label class="sr-lbl">${esc(T('Цель'))}</label>${chips('preset', [['normal', 'Обычная'], ['winrate', 'Высокий винрейт (90%)']], 'normal')}
+    <div class="muted sr-hint sr-wr hidden">${esc(T('Винрейт 90% легко получить крошечным тейком и огромным стопом — и терять деньги. Поэтому вместе с винрейтом всегда проверяются PF, чистая прибыль и «средний убыток / средний выигрыш ≤ 6», у каждой сделки должен быть стоп, без усреднения и сетки.'))}</div>
     <label class="sr-lbl">${esc(T('В какую сторону торговать?'))}</label>${chips('direction', [['both', 'Лонг и шорт (рекомендую)'], ['long', 'Только лонг'], ['short', 'Только шорт']], 'both')}
     <label class="sr-lbl">${esc(T('Стиль'))}</label>${chips('style', [['', 'Любой'], ['trend', 'Тренд'], ['mean reversion', 'Возврат к среднему'], ['breakout', 'Пробой'], ['session', 'Сессии']], '')}
     <div class="sr-row"><label class="sr-lbl">${esc(T('Время'))}</label><select id="srMin">${[[30, '30 мин'], [60, '1 час'], [120, '2 часа'], [240, 'до 4 часов'], [480, 'до 8 часов']].map(([v, l]) => `<option value="${v}"${v === 120 ? ' selected' : ''}>${esc(T(l))}</option>`).join('')}</select>
@@ -36,14 +45,21 @@ async function plan(text, info) {
     <div class="muted sr-hint">${esc(T('Каждая попытка тратит лимит вашей подписки Claude. Найденное — повод для форвард-теста на демо, а не для реального счёта.'))}</div>
     <div class="modal-actions"><button class="btn ghost" id="srCancel">${esc(T('Отмена'))}</button><button class="btn" id="srGo">${esc(T('Запустить'))}</button></div>`;
   m.classList.remove('hidden');
-  box.querySelectorAll('.sr-chips').forEach(g => g.querySelectorAll('.sr-chip').forEach(b => b.onclick = () => { g.querySelectorAll('.sr-chip').forEach(x => x.classList.toggle('on', x === b)); }));
+  const setCrit = cr => { box.querySelectorAll('.sr-crit input[type=checkbox]').forEach(cb => { const k = cb.dataset.k, on = k in cr, inp = box.querySelector(`input[data-v="${k}"]`); cb.checked = on; if (on && inp) inp.value = cr[k]; }); };
+  const lockCrit = keys => box.querySelectorAll('.sr-crit input[type=checkbox]').forEach(cb => { cb.disabled = keys.includes(cb.dataset.k); });
+  box.querySelectorAll('.sr-chips').forEach(g => g.querySelectorAll('.sr-chip').forEach(b => b.onclick = () => {
+    g.querySelectorAll('.sr-chip').forEach(x => x.classList.toggle('on', x === b));
+    if (g.dataset.name === 'preset') { const P = (c.presets || {})[b.dataset.v]; if (P) { setCrit(P.criteria); lockCrit(P.locked || []); } box.querySelector('.sr-wr').classList.toggle('hidden', b.dataset.v !== 'winrate'); }
+  }));
   const close = () => { m.classList.add('hidden'); box.classList.remove('sr-plan'); };
   $('srCancel').onclick = close;
   $('srGo').onclick = async () => {
     const pick = n => (box.querySelector(`.sr-chips[data-name="${n}"] .sr-chip.on`) || {}).dataset?.v ?? '';
     const criteria = {};
     box.querySelectorAll('.sr-crit input[type=checkbox]').forEach(cb => { const k = cb.dataset.k, inp = box.querySelector(`input[data-v="${k}"]`); criteria[k] = cb.checked ? (k === 'net' ? 0 : Number(inp.value)) : ''; });
-    const body = { task: $('srTask').value.trim(), symbol: sym, interval: tf, direction: pick('direction'), style: pick('style'), minutes: +$('srMin').value, attempts: +$('srAtt').value, model: $('srModel').value, criteria, stopOnPass: $('srStop').checked, telegram: $('srTg').checked };
+    const bk = pick('base');
+    const base = bk === 'script' ? { kind: 'script', name: src.selected.name, code: src.selected.code } : bk.startsWith('file:') ? { kind: 'file', name: src.files[+bk.slice(5)].name, code: src.files[+bk.slice(5)].code } : bk === 'idea' ? { kind: 'idea', name: T('идея из текста') } : null;
+    const body = { task: $('srTask').value.trim(), base, preset: pick('preset') || 'normal', symbol: sym, interval: tf, direction: pick('direction'), style: pick('style'), minutes: +$('srMin').value, attempts: +$('srAtt').value, model: $('srModel').value, criteria, stopOnPass: $('srStop').checked, telegram: $('srTg').checked };
     if (!body.task) { $('srTask').focus(); return; }
     $('srGo').disabled = true;
     const r = await api('/api/search/start', body);
@@ -82,9 +98,9 @@ function card(v, a) {
   return `<div class="sr-card"><div class="sr-card-h"><b data-noi18n>#${a.n} ${esc(a.title)}</b><span class="sr-badge ${cls}">${esc(T(verdict))}</span></div>
     <div class="muted" data-noi18n>${esc(a.logic || '')}</div>${eqSvg(a)}
     <div class="sr-eq-l"><span>${esc(T('Разработка'))}</span><span>${esc(T('Отложенные'))} ${Math.round((1 - v.devShare) * 100)}%</span></div>
-    <table class="vd-tbl sr-mt"><tr><th></th><th>${esc(T('Сделок'))}</th><th>PF</th><th>DD</th><th>Sharpe</th></tr>
-      <tr><td>${esc(T('Разработка'))}</td><td>${a.dev.n}</td><td>${n2(a.dev.pf)}</td><td>${n2(a.dev.ddPct, 1)}%</td><td>${n2(a.dev.sharpe)}</td></tr>
-      ${a.hold ? `<tr><td>${esc(T('Отложенные'))}</td><td>${a.hold.n}</td><td>${n2(a.hold.pf)}</td><td>${n2(a.hold.ddPct, 1)}%</td><td>${n2(a.hold.sharpe)}</td></tr>` : ''}</table>
+    ${a.inputs && Object.keys(a.inputs).length ? `<div class="muted sr-hint" data-noi18n>${esc(Object.entries(a.inputs).map(([k, x]) => `${k} = ${x}`).join(', '))}</div>` : ''}
+    <table class="vd-tbl sr-mt"><tr><th></th><th>${esc(T('Сделок'))}</th><th>${esc(T('Винрейт'))}</th><th>PF</th><th>${esc(T('Ср. выигрыш'))}</th><th>${esc(T('Ср. убыток'))}</th><th>${esc(T('На сделку'))}</th><th>${esc(T('Худшая'))}</th><th>DD</th></tr>
+      ${[['Разработка', a.dev], ['Отложенные', a.hold]].filter(x => x[1]).map(([l, m]) => `<tr><td>${esc(T(l))}</td><td>${m.n}</td><td>${n2(m.win, 1)}%</td><td>${n2(m.pf)}</td><td>${n2(m.avgWin)}</td><td>${n2(m.avgLoss)}</td><td title="${esc(T('в R = в средних убытках'))}">${n2(m.expectancy)} (${n2(m.expR)}R)</td><td>${n2(m.worst)}</td><td>${n2(m.ddPct, 1)}%</td></tr>`).join('')}</table>
     ${val ? `<div class="muted sr-hint" data-noi18n>${esc(T('Регион'))} Sharpe ${n2(val.regionMean)} ± ${n2(val.regionSE)} · ${esc(T('с поправкой на'))} ${val.trials} ${esc(T('испытаний'))}: ${n2(val.dsr)}${val.cpcv ? ` · CPCV ${n2(val.cpcv.median)}, PBO ${n2(val.cpcv.pbo * 100, 0)}%` : ''}</div>` : ''}
     <div class="sr-card-b">${val ? `<button class="ind-btn sr-rep" data-n="${a.n}">${esc(T('Открыть отчёт'))}</button>` : ''}<button class="ind-btn sr-add" data-n="${a.n}">${esc(T('На график'))}</button></div></div>`;
 }
@@ -99,6 +115,7 @@ function render(v) {
   const best = v.attempts.filter(a => a.holdPass).sort((a, b) => (b.passed - a.passed) || (b.score - a.score));
   const crit = Object.entries(v.criteria).map(([k, x]) => `${(CAT && CAT.criteria[k] && CAT.criteria[k].label) || k} ${k === 'net' ? '> 0' : (CAT && CAT.criteria[k] && CAT.criteria[k].dir === 'max' ? '≤ ' : '≥ ') + x}`).join(', ');
   $('srBody').innerHTML = `<div class="sr-task" data-noi18n>${esc(v.task)}</div>
+    ${v.base || v.preset === 'winrate' ? `<div class="muted sr-hint">${v.base ? `${esc(T('Основа'))}: <b data-noi18n>${esc(v.base.name)}</b> · ` : ''}${v.preset === 'winrate' ? esc(T('цель: высокий винрейт, с проверкой стопа и ожидания')) : ''} · ${esc(T('испытаний'))}: <span data-noi18n>${v.trials}</span></div>` : ''}
     <div class="muted sr-hint">${esc(T('Состояние'))}: <b>${esc(T(STATE[v.state] || v.state))}</b>${v.stopReason ? ` — ${esc(T(WHY[v.stopReason] || v.stopReason))}` : ''}${v.note ? `<br><span class="neg" data-noi18n>${esc(v.note)}</span>` : ''}</div>
     <div class="sr-stats"><div><span>${esc(T('Попытки'))}</span><b>${f.attempts} / ${v.limits.attempts}</b></div><div><span>${esc(T('Время'))}</span><b>${fmtDur(v.elapsedMs)} / ${fmtDur(v.limits.minutes * 60000)}</b><i style="width:${pct.toFixed(1)}%"></i></div>
       <div><span>${esc(T('Провалы'))}</span><b class="neg">${f.devFail + f.repaint + f.holdFail + f.errors}</b></div><div><span>${esc(T('Прошли всё'))}</span><b class="pos">${f.passed}</b></div></div>
@@ -108,7 +125,7 @@ function render(v) {
     ${best.length ? `<div class="ind-grp">${esc(T('Выдержали отложенные данные'))}</div><div class="sr-cards">${best.map(a => card(v, a)).join('')}</div>` : ''}
     <div class="ind-grp">${esc(T('Попытки'))}</div>
     <table class="vd-tbl sr-att"><tr><th>#</th><th>${esc(T('Стратегия'))}</th><th>${esc(T('Результат'))}</th><th>${esc(T('Близость'))}</th></tr>
-      ${v.attempts.slice().reverse().slice(0, 60).map(a => `<tr title="${esc(a.logic || '')}"><td>${a.n}</td><td data-noi18n>${esc(a.title)}</td><td class="${a.passed ? 'pos' : a.holdPass || a.stage === 'dev-pass' ? '' : 'neg'}" data-noi18n>${esc(a.error ? T('ошибка') + ': ' + a.error : a.fail ? a.fail : a.passed ? T('прошла всё') : T({ 'dev-pass': 'на проверке', 'hold-pass': 'отложенные ✓, полная проверка…', validated: 'полная проверка: перевес не подтвердился', running: 'считается…' }[a.stage] || a.stage))}</td><td>${a.score || ''}</td></tr>`).join('')}</table>
+      ${v.attempts.slice().reverse().slice(0, 60).map(a => `<tr title="${esc(a.logic || '')}"><td>${a.n}</td><td data-noi18n>${esc(a.title)}${a.cellsN > 1 ? ` <span class="muted">×${a.cellsN}</span>` : ''}</td><td class="${a.passed ? 'pos' : a.holdPass || a.stage === 'dev-pass' ? '' : 'neg'}" data-noi18n>${esc(a.error ? T('ошибка') + ': ' + a.error : a.fail ? a.fail : a.passed ? T('прошла всё') : T({ 'dev-pass': 'на проверке', 'hold-pass': 'отложенные ✓, полная проверка…', validated: 'полная проверка: перевес не подтвердился', running: 'считается…' }[a.stage] || a.stage))}</td><td>${a.score || ''}</td></tr>`).join('')}</table>
     <div class="ind-grp">Panda</div><div class="sr-feed" data-noi18n>${v.feed.slice().reverse().map(x => `<div><span class="muted">${new Date(x.t).toLocaleTimeString().slice(0, 5)}</span> ${esc(x.text)}</div>`).join('')}</div>`;
   const id = v.id;
   if ($('srStopB')) $('srStopB').onclick = async () => { await api(`/api/search/${id}/stop`, {}); refresh(); };

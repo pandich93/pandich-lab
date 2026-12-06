@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Auto-search: node tests/search/run.mjs — unit checks of search.mjs + a full search driven by a stand-in Claude Code (MOCK data).
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
-import { splitBars, evaluate, gates, closeness, holdCriteria, normCriteria, brief } from '../../search.mjs';
+import { splitBars, evaluate, gates, closeness, holdCriteria, normCriteria, brief, guardFails, gridCells, PRESETS } from '../../search.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(HERE, '..', '..');
 const rows = [], check = (name, ok, msg) => { rows.push(!!ok); console.log(`${ok ? '✓' : '✗'} ${name} — ${msg}`); };
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -27,6 +27,18 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
   check('brief: budget, held-out openings, near misses, no held-out numbers', /attempt 3 of 40/.test(B) && /Held-out openings used: 2\/5/.test(B) && /HELD-OUT: FAILED/.test(B) && !/hold\.|holdGates/.test(B), B.split('\n').slice(4, 6).join(' / '));
 }
 
+// ── high win rate: the guards and the loss/win limit ──
+{
+  const t = (et, xt, ep, xp) => ({ et, xt, ep, xp, size: 1, net: xp - ep });
+  const ok = Array.from({ length: 20 }, (_, i) => t(i * 10, i * 10 + 5, 100, i % 5 ? 101 : 99));
+  const bigLoss = [...ok, t(300, 305, 100, 90)], overlap = [...ok, t(12, 30, 100, 101)];
+  check('guard: a loss far beyond the typical one = no hard stop', guardFails(ok).length === 0 && guardFails(bigLoss).some(g => g.k === 'stop'), guardFails(bigLoss).map(g => g.text).join('; '));
+  check('guard: overlapping positions = averaging / grid', guardFails(overlap).some(g => g.k === 'overlap'), guardFails(overlap).map(g => g.text).join('; '));
+  const W = PRESETS.winrate.criteria, fake = gates({ win: 92, pf: 0.8, payoff: 12, net: -50, trades: 300 }, W), real = gates({ win: 91, pf: 1.6, payoff: 5.5, net: 120, trades: 300 }, W);
+  check('preset: 92% win with loss 12× win fails; 91% with loss 5.5× passes', fake.some(g => g.k === 'payoff' && !g.ok) && real.every(g => g.ok), `${fake.filter(g => !g.ok).map(g => g.text).join(', ')} | ${real.map(g => g.text).join(', ')}`);
+  check('grid 3×4 = 12 sets', gridCells({ a: [1, 2, 3], b: [1, 2, 3, 4] }).length === 12, '12');
+}
+
 // ── a whole search on MOCK data with a stand-in Claude Code ──
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ql-search-')), port = 39500 + Math.floor(Math.random() * 90), log = path.join(home, 'fake.log');
 const srv = spawn(process.execPath, ['server.mjs'], { cwd: ROOT, env: { ...process.env, PORT: String(port), QL_HOME: home, MT5: '0', MOCK: '1', QL_PYTHON: '/bin/false', CLAUDE_BIN: path.join(HERE, 'fake-claude-search.sh'), FAKE_LOG: log }, stdio: 'ignore' });
@@ -50,6 +62,17 @@ try {
   check('finalist validated with every attempt in the deflation', v && v.validation.trials >= S.attempts.length, v ? `#${v.n}: ${v.validation.verdict.title}, trials ${v.validation.trials}, CPCV ${v.validation.cpcv ? 'yes' : 'no'}` : 'no finalist');
   const code = await get(`/api/search/${id}/code/1`), rep = v ? await get(`/api/search/${id}/report/${v.n}`) : {};
   check('code and report of an attempt', code.ok && /strategy\(/.test(code.code) && (!v || (rep.ok && rep.report.verdict)), `code ${code.ok}, report ${rep.ok}`);
+  // variations of the user's indicator, high win rate preset
+  const IND = '//@version=6\nindicator("My EMA signal", overlay = true)\nplotshape(ta.crossover(ta.ema(close, 5), ta.ema(close, 20)), style = shape.triangleup)\n';
+  const sv = await post('/api/search/start', { task: 'variations of my signal', base: { kind: 'file', name: 'my_signal.pine', code: IND }, preset: 'winrate', criteria: { win: 90, pf: 1.3, net: 0, trades: 5 }, symbol: 'BTCUSDT', interval: '15m', minutes: 30, attempts: 3, stopOnPass: false, telegram: false, bars: 5000 });
+  check('variations search started; locked loss/win limit kept although the plan dropped it; nothing else added', sv.ok && sv.search.criteria.payoff === 6 && !('sharpe' in sv.search.criteria) && sv.search.preset === 'winrate' && sv.search.base.isStrategy === false, sv.ok ? JSON.stringify(sv.search.criteria) : sv.error);
+  let V; for (let i = 0; i < 300; i++) { V = (await get(`/api/search/${sv.search.id}`)).search; if (V && ['done', 'stopped', 'error', 'limit'].includes(V.state)) break; await wait(1000); }
+  const fk = fs.readFileSync(log, 'utf8'), A1 = V.attempts[0], A2 = V.attempts[1], A3 = V.attempts[2];
+  check('base file given to Panda', /== base\nindicator\("My EMA signal"/.test(fk), (fk.split('== base\n')[1] || '').split('\n')[0]);
+  check('12-set grid scored in one attempt, 12 trials', A1 && A1.cellsN === 12 && V.trials >= 13, `#1 sets ${A1 && A1.cellsN}, best ${JSON.stringify(A1 && A1.inputs)}, trials ${V.trials}`);
+  const A2f = await get(`/api/search/${sv.search.id}`).then(r => r.search.attempts[1]), pay = A2f && (A2f.gates || []).find(g => g.k === 'payoff');
+  check('tiny target / huge stop rejected by the loss/win limit', A2 && A2.stage === 'dev-fail' && pay && !pay.ok, `#2 win ${A2 && A2.dev && A2.dev.win}%, ${pay ? pay.text : 'no payoff gate'}`);
+  check('grid over 12 sets refused', A3 && /1[34] sets, the limit is 12/.test(A3.error || ''), A3 ? A3.error : 'no #3');
   const del = await post(`/api/search/${id}/delete`);
   check('delete a finished search', del.ok && !(await get(`/api/search/${id}`)).ok, 'gone');
 } catch (e) { check('test ran', false, e.stack); }
