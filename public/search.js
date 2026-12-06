@@ -23,10 +23,14 @@ async function plan(text, info, src = {}) {
     <div class="muted sr-hint">${esc(T(d.hint))}</div></div>`).join('');
   // the base: the selected script on the chart, an attached .pine, or just the idea in the text
   const bases = [['', 'Новые идеи (без основы)']];
-  if (src.selected && src.selected.code) bases.push(['script', `${T('Скрипт на графике')}: ${src.selected.name}`]);
+  // every script on the chart can be the base, the selected one first (no need to select it before opening the plan)
+  const onChart = [];
+  if (src.selected && src.selected.code) onChart.push(src.selected);
+  (src.chart || []).forEach(x => { if (x && x.code && !onChart.some(y => y.id === x.id)) onChart.push(x); });
+  onChart.forEach((x, i) => bases.push([`script:${i}`, `${T('Скрипт на графике')}: ${x.name}`]));
   (src.files || []).forEach((f, i) => bases.push([`file:${i}`, `${T('Файл')}: ${f.name}`]));
   bases.push(['idea', 'Вариации идеи из текста']);
-  const defBase = src.files && src.files.length ? 'file:0' : '';
+  const defBase = src.files && src.files.length ? 'file:0' : src.selected && src.selected.code ? 'script:0' : '';
   box.classList.add('sr-plan');
   box.innerHTML = `<h3>${esc(T('Автопоиск стратегий'))} <span class="muted" data-noi18n>${esc(sym)} ${esc(tf)}</span></h3>
     <div class="muted sr-hint">${esc(T('Panda будет сама писать и переписывать стратегии, а приложение — проверять каждую. Последние 30% истории отложены: их открывают только для кандидатов, прошедших все критерии, и не больше 5 раз. Окно можно закрыть — поиск продолжится.'))}</div>
@@ -58,7 +62,7 @@ async function plan(text, info, src = {}) {
     const criteria = {};
     box.querySelectorAll('.sr-crit input[type=checkbox]').forEach(cb => { const k = cb.dataset.k, inp = box.querySelector(`input[data-v="${k}"]`); criteria[k] = cb.checked ? (k === 'net' ? 0 : Number(inp.value)) : ''; });
     const bk = pick('base');
-    const base = bk === 'script' ? { kind: 'script', name: src.selected.name, code: src.selected.code } : bk.startsWith('file:') ? { kind: 'file', name: src.files[+bk.slice(5)].name, code: src.files[+bk.slice(5)].code } : bk === 'idea' ? { kind: 'idea', name: T('идея из текста') } : null;
+    const base = bk.startsWith('script:') ? { kind: 'script', name: onChart[+bk.slice(7)].name, code: onChart[+bk.slice(7)].code } : bk.startsWith('file:') ? { kind: 'file', name: src.files[+bk.slice(5)].name, code: src.files[+bk.slice(5)].code } : bk === 'idea' ? { kind: 'idea', name: T('идея из текста') } : null;
     const body = { task: $('srTask').value.trim(), base, preset: pick('preset') || 'normal', symbol: sym, interval: tf, direction: pick('direction'), style: pick('style'), minutes: +$('srMin').value, attempts: +$('srAtt').value, model: $('srModel').value, criteria, stopOnPass: $('srStop').checked, telegram: $('srTg').checked };
     if (!body.task) { $('srTask').focus(); return; }
     $('srGo').disabled = true;

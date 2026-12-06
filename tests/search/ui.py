@@ -26,11 +26,16 @@ async def main():
             pg = await ctx.new_page(); errs = []
             pg.on('pageerror', lambda e: errs.append(str(e)))
             await pg.goto(U + '/'); await pg.wait_for_timeout(3500)
+            # a user's script on the chart, not selected
+            await pg.evaluate("QLCell.applyScript({}, 'My EMA', '//@version=6\\nindicator(\"My EMA\", overlay=true)\\nplot(ta.ema(close, 20))\\n', null)"); await pg.wait_for_timeout(800)
+            await pg.evaluate("QLCell.select && QLCell.select(null)")
             await pg.click('button.task[data-task="search"]')
             await pg.fill('#prompt', 'Найди трендовую стратегию на этом графике')
             await pg.press('#prompt', 'Enter'); await pg.wait_for_timeout(800)
             plan = await pg.evaluate("(() => { const b = document.getElementById('modalBox'); return b && !document.getElementById('modal').classList.contains('hidden') ? [b.querySelectorAll('.sr-chips').length, b.querySelectorAll('.sr-crit').length, document.getElementById('srTask').value] : null; })()")
             check('plan: base, goal, direction, style as choices; criteria catalog; task text', plan and plan[0] == 4 and plan[1] == 7 and 'трендовую' in plan[2], str(plan))
+            base = await pg.evaluate("(() => { const bs = [...document.querySelectorAll('.sr-chips[data-name=\"base\"] .sr-chip')]; return [bs.filter(b => b.dataset.v.startsWith('script:')).map(b => b.innerText), (bs.find(b => b.classList.contains('on')) || {}).dataset?.v]; })()")
+            check('a script on the chart is offered as the base without selecting it; default stays «new ideas»', base and any('My EMA' in x for x in base[0]) and base[1] == '', str(base))
             await pg.click('.sr-chips[data-name="preset"] .sr-chip[data-v="winrate"]'); await pg.wait_for_timeout(200)
             wr = await pg.evaluate("(() => { const q = k => document.querySelector(`.sr-crit input[data-k=\"${k}\"]`); return [q('win').checked, document.querySelector('input[data-v=\"win\"]').value, q('payoff').checked, q('payoff').disabled, !document.querySelector('.sr-wr').classList.contains('hidden'), q('sharpe').checked]; })()")
             check('high win rate preset: win ≥ 90, loss/win limit on and locked, warning shown', wr == [True, '90', True, True, True, False], str(wr))

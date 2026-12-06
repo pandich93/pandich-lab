@@ -984,7 +984,7 @@ async function srAttempt(S, st, code, logic, grid) {
         const wrongDir = S.direction === 'long' ? trades.some(t => t.size < 0) : S.direction === 'short' ? trades.some(t => t.size > 0) : false;
         const ev = evaluate(trades, { from: S.bars.devFrom, to: S.bars.holdFrom, costs: S._costs, days: S._ctx.days, ann: S._ctx.ann, capital });
         const gs = gates(ev.val, S.criteria);
-        if (S.guards) gs.unshift(...guardFails(ev.trades));
+        if (S.guards) gs.unshift(...guardFails(ev.trades, S._dev));
         if (wrongDir) gs.unshift({ k: 'dir', ok: false, v: null, need: null, text: `направление: есть сделки ${S.direction === 'long' ? 'в шорт' : 'в лонг'}` });
         runs.push({ cell, inputs, capital, m: ev.m, eq: ev.eq, gates: gs, score: closeness(gs.filter(g => g.k in CRITERIA)) - (gs.some(g => !g.ok && !(g.k in CRITERIA)) ? 50 : 0), pass: gs.every(g => g.ok) });
       } catch (e) { runs.push({ cell, inputs, error: String(e.message || e).slice(0, 200), score: -1, pass: false }); }
@@ -1021,7 +1021,7 @@ async function srFinalist(S, a, code) {
   S.holdLooks++; a.holdLook = S.holdLooks;
   const res = await runPine({ code, symbol: S.symbol, interval: S.interval, barsIn: S._bars, inputs: a.runInputs || {} });
   const ev = evaluate(tradesOf(res), { from: S.bars.holdFrom, to: S.bars.holdTo, entryFrom: S.bars.holdFrom, costs: S._costs, days: S._ctx.days, ann: S._ctx.ann, capital: res.strategy.initial_capital || 10000 });
-  a.hold = srRound(ev.m); a.holdGates = gates(ev.val, S.holdCriteria); if (S.guards) a.holdGates.unshift(...guardFails(ev.trades)); a.eqHold = srDown(ev.eq);
+  a.hold = srRound(ev.m); a.holdGates = gates(ev.val, S.holdCriteria); if (S.guards) a.holdGates.unshift(...guardFails(ev.trades, S._bars)); a.eqHold = srDown(ev.eq);
   const f = firstFail(a.holdGates);
   if (f) { a.stage = 'hold-fail'; a.fail = `отложенные: ${f.text}`; srFeed(S, `#${a.n}: не выдержала отложенные данные (${f.text})`); srSave(S); return; }
   a.stage = 'hold-pass'; a.holdPass = true; srFeed(S, `#${a.n}: выдержала отложенные данные → полная проверка (регион, walk-forward, CPCV, Монте-Карло)`); srSave(S);

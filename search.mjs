@@ -88,7 +88,7 @@ export function brief(S, { now = Date.now() } = {}) {
   const L = [], left = Math.max(0, S.limits.minutes * 60000 - (S.elapsedMs || 0) - (S.state === 'running' && S.runStart ? now - S.runStart : 0));
   const A = S.attempts;
   L.push(`[Auto-search ${S.id}] Task: ${S.task}`);
-  if (S.base) L.push(S.base.code ? `MODE: VARIATIONS of the user's ${S.base.isStrategy ? 'strategy' : 'indicator'} "${S.base.name}" — Read ${S.base.file} first. Keep its core signal; vary filters, exits, confirmations and parameters.${!S.base.isStrategy && !A_(S).length ? ' It is an indicator: your FIRST attempt turns its signals into a strategy as they are (no changes), so the base itself gets scored.' : ''}` : `MODE: VARIATIONS of the user's idea (text above): first formalise it as one strategy as literally as possible, then vary filters, exits and parameters around it.`);
+  if (S.base) L.push(S.base.code ? `MODE: VARIATIONS of the user's ${S.base.isStrategy ? 'strategy' : 'indicator'} "${S.base.name}" — Read ${S.base.file} first. Keep its core signal (the entry moment) in EVERY attempt; vary filters, exits, confirmations and parameters. Replacing the entry with another family (e.g. Bollinger/RSI reversion instead of the base's own trigger) is NOT a variation — if the core signal cannot meet the criteria, say so in the research note instead.${!S.base.isStrategy && !A_(S).length ? ' It is an indicator: your FIRST attempt turns its signals into a strategy as they are (no changes), so the base itself gets scored.' : ''}` : `MODE: VARIATIONS of the user's idea (text above): first formalise it as one strategy as literally as possible, then vary filters, exits and parameters around it.`);
   if (S.preset === 'winrate') L.push('PRESET high win rate: a hard stop on every trade, one position at a time (no averaging, pyramiding or grid) — the app rejects attempts that break this. A tiny target with a huge stop fails the loss/win limit.');
   L.push(`Market: ${S.symbol} ${S.interval}. Direction: ${S.direction}. ${S.style ? 'Style: ' + S.style + '.' : ''}`);
   L.push(`Development data: ${S.bars.devBars} bars (${iso(S.bars.devFrom)} … ${iso(S.bars.devTo)}). The last ${Math.round((1 - S.devShare) * 100)}% of history is HELD OUT: you never see it; a candidate that passes every criterion is checked there by the app (pass / fail only).`);
@@ -123,15 +123,34 @@ export function familyOf(title, logic) {
 // guards of the «high win rate» preset: the classic ways to fake it (no real stop; averaging / pyramiding / grid)
 // trades: the window's trades with net; a loss far larger than the typical one = no hard stop (loss in % of entry price, so a
 // higher gold price does not look like a bigger loss); overlapping positions = averaging, pyramiding or a grid
-export function guardFails(trades) {
-  const out = [];
-  const lossPct = trades.filter(t => t.net < 0 && t.ep).map(t => Math.abs(t.xp - t.ep) / Math.abs(t.ep)).sort((a, b) => a - b);
-  if (lossPct.length >= 5) {
-    const med = lossPct[lossPct.length >> 1], worst = lossPct[lossPct.length - 1];
-    if (med > 0 && worst > 3 * med) out.push({ k: 'stop', ok: false, v: worst / med, need: 3, text: `худший убыток ${(worst / med).toFixed(1)}× медианного (≤ 3×): похоже, жёсткого стопа нет` });
+// ATR(14, Wilder) by bar open time in seconds — the yardstick for loss sizes
+function atrIndex(bars) {
+  if (!bars || bars.length < 20) return null;
+  const t = [], a = []; let atr = null, pc = null;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i], tr = pc === null ? b.high - b.low : Math.max(b.high - b.low, Math.abs(b.high - pc), Math.abs(b.low - pc));
+    atr = atr === null ? tr : (atr * 13 + tr) / 14; pc = b.close;
+    t.push(Math.round((b.openTime ?? b.time * 1000) / 1000)); a.push(i >= 14 ? atr : null);
   }
-  const s = [...trades].sort((a, b) => a.et - b.et);
-  for (let i = 1; i < s.length; i++) if (s[i].et < s[i - 1].xt) { out.push({ k: 'overlap', ok: false, v: null, need: null, text: 'несколько позиций одновременно (усреднение / пирамидинг / сетка)' }); break; }
+  return et => { let lo = 0, hi = t.length - 1, k = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (t[m] <= et) { k = m; lo = m + 1; } else hi = m - 1; } return k > 0 ? a[k - 1] : null; }; // ATR of the bar before entry: known at decision time
+}
+// high-win-rate guards. Partial closes of one position (same entry time and price) are one position; a loss is measured
+// in ATR at entry, and scratch exits (breakeven / costs only, < 0.15 ATR) are not stop losses, so they do not shrink the typical loss.
+export function guardFails(trades, bars = null) {
+  const out = [], atrAt = atrIndex(bars);
+  const size = t => { const mv = Math.abs(t.xp - t.ep), a = atrAt ? atrAt(t.et) : null; return a ? mv / a : mv / Math.abs(t.ep) * 100; };
+  const scratch = atrAt ? 0.15 : 0.02; // ATR units, or % of price without bars
+  const losses = trades.filter(t => t.net < 0 && t.ep).map(size).filter(v => Number.isFinite(v) && v >= scratch).sort((a, b) => a - b);
+  if (losses.length >= 5) {
+    // with a hard stop the large losses bunch at the stop: the worst one stays near the upper quartile. Without one the tail runs on.
+    const q = losses[Math.floor((losses.length - 1) * 0.75)], worst = losses[losses.length - 1];
+    if (q > 0 && worst > 3 * q && (!atrAt || worst > 4)) out.push({ k: 'stop', ok: false, v: worst / q, need: 3, text: `худший убыток ${atrAt ? worst.toFixed(1) + ' ATR, ' : ''}${(worst / q).toFixed(1)}× обычного крупного (≤ 3×): похоже, жёсткого стопа нет` });
+  }
+  const pos = new Map();
+  for (const t of trades) { const k = `${t.et}|${t.ep}`, p = pos.get(k); if (p) p.xt = Math.max(p.xt, t.xt); else pos.set(k, { et: t.et, xt: t.xt }); }
+  const s = [...pos.values()].sort((a, b) => a.et - b.et);
+  let open = -Infinity;
+  for (const p of s) { if (p.et < open) { out.push({ k: 'overlap', ok: false, v: null, need: null, text: 'несколько позиций одновременно (усреднение / пирамидинг / сетка)' }); break; } open = Math.max(open, p.xt); }
   return out;
 }
 // "TP ATR":[0.5,1] × "SL ATR":[1,2] → [{ "TP ATR":0.5, "SL ATR":1 }, …]

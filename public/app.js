@@ -1321,6 +1321,7 @@ const CELL_API = {
   info: () => ({ symbol: S.symbol, interval: S.interval, limit: S.limit, cell: CELL, replayUntil: S.replay && S.bars.length ? S.bars[S.bars.length - 1].time : null }),
   selected: () => { const a = S.scripts.find(x => x.id === S.selectedId); return a ? { id: a.id, name: a.name, code: a.code } : null; },
   scriptsBrief: () => S.scripts.map(x => ({ name: x.name, visible: x.visible })),
+  scriptsList: () => S.scripts.map(x => ({ id: x.id, name: x.name, code: x.code })),
   script: id => S.scripts.find(x => x.id === id) || null,
   drawings: () => { try { return window.QLDraw ? window.QLDraw.list() : []; } catch { return []; } },
   snapshot: () => chartSnapshot(),
@@ -1355,7 +1356,7 @@ async function send(text, opts = {}) {
   if (curTask === 'search' && window.QLSearch) {
     const C0 = chatTarget(), files = S.attach.filter(a => a.kind === 'pine').map(a => ({ name: a.name, code: a.text }));
     S.attach = []; renderAttach(); $('prompt').value = ''; autoGrow();
-    window.QLSearch.plan(text, C0.info(), { selected: C0.selected(), files }); return;
+    window.QLSearch.plan(text, C0.info(), { selected: C0.selected(), chart: C0.scriptsList ? C0.scriptsList() : [], files }); return;
   }
   const atts = S.attach.slice(); S.attach = []; renderAttach();
   const C = chatTarget(), CI = C.info(), local = C === CELL_API;

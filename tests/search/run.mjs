@@ -34,6 +34,18 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
   const bigLoss = [...ok, t(300, 305, 100, 90)], overlap = [...ok, t(12, 30, 100, 101)];
   check('guard: a loss far beyond the typical one = no hard stop', guardFails(ok).length === 0 && guardFails(bigLoss).some(g => g.k === 'stop'), guardFails(bigLoss).map(g => g.text).join('; '));
   check('guard: overlapping positions = averaging / grid', guardFails(overlap).some(g => g.k === 'overlap'), guardFails(overlap).map(g => g.text).join('; '));
+  // partial closes of one position are not averaging; breakeven scratches and small signal exits do not make a real stop look like "no stop"
+  const bars = Array.from({ length: 400 }, (_, i) => ({ openTime: i * 3600e3, open: 100, high: 101, low: 99, close: 100 })); // ATR = 2
+  const parts = [], H = 3600;
+  for (let i = 0; i < 30; i++) {
+    const et = (20 + i * 10) * H, xt = et + 5 * H;
+    if (i % 3 === 0) parts.push(t(et, xt, 100, 94)); // stopped: 3 ATR
+    else if (i % 3 === 1) { parts.push(t(et, et + 2 * H, 100, 102)); parts.push(t(et, xt, 100, 99.98)); } // TP1, then breakeven scratch
+    else parts.push(t(et, xt, 100, 99)); // exit on signal: 0.5 ATR
+  }
+  parts.push(t(330 * H, 335 * H, 100, 93)); // a gap through the stop: 3.5 ATR
+  const g1 = guardFails(parts, bars), ns = [...parts, t(350 * H, 380 * H, 100, 70)];
+  check('guard: partial closes + breakeven scratches + signal exits with a 3-ATR stop pass; a 15-ATR loss fails', g1.length === 0 && guardFails(ns, bars).some(g => g.k === 'stop'), `${g1.map(g => g.text).join('; ') || 'ok'} | ${guardFails(ns, bars).map(g => g.text).join('; ')}`);
   const W = PRESETS.winrate.criteria, fake = gates({ win: 92, pf: 0.8, payoff: 12, net: -50, trades: 300 }, W), real = gates({ win: 91, pf: 1.6, payoff: 5.5, net: 120, trades: 300 }, W);
   check('preset: 92% win with loss 12× win fails; 91% with loss 5.5× passes', fake.some(g => g.k === 'payoff' && !g.ok) && real.every(g => g.ok), `${fake.filter(g => !g.ok).map(g => g.text).join(', ')} | ${real.map(g => g.text).join(', ')}`);
   check('grid 3×4 = 12 sets', gridCells({ a: [1, 2, 3], b: [1, 2, 3, 4] }).length === 12, '12');
