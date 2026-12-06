@@ -26,3 +26,8 @@ A stand-in for Claude Code (`fake-claude*.sh`) runs Panda's real `ql.mjs` comman
 A stand-in MT5 bridge (`fake-bridge.mjs`, same line protocol as `mt5bridge.py`) switches from broker A (XAUUSDm, UTC+2) to broker B (XAUUSD and XAUUSD_GB, UTC+3) while the app runs.
 - `run.mjs`: the switch is noticed, caches and aliases dropped, the offset re-detected, an ambiguous symbol is not guessed, alerts move on the user's choice, forward tests stop and do not resume on the other broker, ⟳ reconnect notices a switch back, a switch made while the app was closed is noticed at start, the log masks the login.
 - `ui.py`: two charts and the watchlist move to the new broker; the choice dialog for gold; the toast; at start, a chart symbol the broker does not have is reported.
+
+## Auto-search — `node tests/search/run.mjs`, `python3 tests/search/ui.py`
+`fake-claude-search.sh` stands in for Claude Code in every search turn (MOCK data, loose criteria so every attempt passes development).
+- `run.mjs`: the 70/30 split and the windows (trades exiting in the held-out part are not development trades; held-out counts only trades entered there), the criteria and the closeness score, the brief carries no held-out numbers; then a whole search: the budget stops it, charts/history are refused inside a turn, 3 attempts per turn, the held-out data is opened at most 5 times, the finalist's full validation counts every attempt, code / report / delete.
+- `ui.py`: the plan (questions as choices, criteria), nothing sent to the chat, the progress screen (counters, funnel 5/5, cards with the 70/30 curve, attempts), «На график», «Открыть отчёт», the topbar chip and the end toast.

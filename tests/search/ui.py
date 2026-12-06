@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Auto-search in the browser: python3 tests/search/ui.py
+The «Автопоиск» mode opens the plan (questions as choices, budget, criteria); «Запустить» starts a search driven by the
+stand-in Claude Code; the progress screen shows the counters, the funnel, the result cards and the attempts; a card can be
+put on the chart and its full report opened; the topbar chip and the end toast appear."""
+import asyncio, os, subprocess, sys, tempfile, time, urllib.request, random
+from playwright.async_api import async_playwright
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
+rows = []
+def check(name, ok, msg=''):
+    rows.append(bool(ok)); print(('✓' if ok else '✗'), name, '—', msg, flush=True)
+
+async def main():
+    home = tempfile.mkdtemp(); port = 39400 + random.randint(0, 90)
+    env = {**os.environ, 'PORT': str(port), 'QL_HOME': home, 'MT5': '0', 'MOCK': '1', 'QL_PYTHON': '/bin/false', 'CLAUDE_BIN': os.path.join(HERE, 'fake-claude-search.sh')}
+    srv = subprocess.Popen(['node', 'server.mjs'], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    U = f'http://127.0.0.1:{port}'
+    for _ in range(60):
+        try: urllib.request.urlopen(U + '/api/config', timeout=1); break
+        except Exception: time.sleep(0.4)
+    try:
+        async with async_playwright() as p:
+            b = await p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
+            ctx = await b.new_context(viewport={'width': 1400, 'height': 900}, locale='ru-RU')
+            await ctx.add_init_script("localStorage.setItem('ql.onboard.done', '1'); localStorage.setItem('ql.lang', '\"ru\"')")
+            pg = await ctx.new_page(); errs = []
+            pg.on('pageerror', lambda e: errs.append(str(e)))
+            await pg.goto(U + '/'); await pg.wait_for_timeout(3500)
+            await pg.click('button.task[data-task="search"]')
+            await pg.fill('#prompt', 'Найди трендовую стратегию на этом графике')
+            await pg.press('#prompt', 'Enter'); await pg.wait_for_timeout(800)
+            plan = await pg.evaluate("(() => { const b = document.getElementById('modalBox'); return b && !document.getElementById('modal').classList.contains('hidden') ? [b.querySelectorAll('.sr-chips').length, b.querySelectorAll('.sr-crit').length, document.getElementById('srTask').value] : null; })()")
+            check('plan: 2 choice questions, criteria catalog, task text', plan and plan[0] == 2 and plan[1] == 6 and 'трендовую' in plan[2], str(plan))
+            msgs = await pg.evaluate("document.querySelectorAll('#msgs .msg.user').length")
+            check('nothing sent to the chat', msgs == 0, f'{msgs} user messages')
+            await pg.screenshot(path='/tmp/search_plan.png')
+            # a small, loose search so that the stand-in passes and the held-out cap shows
+            await pg.fill('#srAtt', '6')
+            for k, v in [('pf', '0.01'), ('ddPct', '100000'), ('trades', '5'), ('sharpe', '-100')]: await pg.fill(f'input[data-v="{k}"]', v)
+            await pg.click('#srStop'); await pg.click('#srTg')
+            await pg.click('#srGo'); await pg.wait_for_timeout(1500)
+            opened = await pg.evaluate("!document.getElementById('srPanel').classList.contains('hidden')")
+            check('progress screen opens', opened, '')
+            chip = None
+            for _ in range(10):
+                chip = await pg.evaluate("(() => { const c = document.getElementById('srChip'); return c && !c.classList.contains('hidden') ? c.innerText : null; })()")
+                if chip: break
+                await pg.wait_for_timeout(1000)
+            check('topbar chip while running', chip and '/6' in chip, str(chip))
+            done = None
+            for _ in range(240):
+                done = await pg.evaluate("(() => { const t = document.querySelector('#srBody .sr-hint b'); return t ? t.innerText : null; })()")
+                if done and ('закончен' in done or 'ошибка' in done): break
+                await pg.wait_for_timeout(1000)
+            check('search finished', done and 'закончен' in done, str(done))
+            await pg.wait_for_timeout(2500)
+            st = await pg.evaluate("[...document.querySelectorAll('.sr-stats b')].map(x => x.innerText)")
+            check('counters: attempts, time, failed, passed', len(st) == 4 and st[0].startswith('6 / 6'), str(st))
+            fun = await pg.evaluate("[...document.querySelectorAll('.sr-st')].map(x => x.innerText.replace(/\\n/g, ' '))")
+            check('funnel with held-out openings 5/5', len(fun) == 5 and '(5/5)' in fun[3], ' | '.join(fun))
+            cards = await pg.evaluate("document.querySelectorAll('.sr-card').length")
+            eqs = await pg.evaluate("document.querySelectorAll('.sr-card svg.sr-eq').length")
+            check('result cards with equity split 70/30', cards >= 1 and eqs == cards, f'{cards} cards, {eqs} curves')
+            rows_ = await pg.evaluate("document.querySelectorAll('.sr-att tr').length - 1")
+            check('attempts table', rows_ == 6, f'{rows_} rows')
+            await pg.screenshot(path='/tmp/search_panel.png', full_page=False)
+            await pg.click('.sr-add'); await pg.wait_for_timeout(2500)
+            sc = await pg.evaluate("QLApp.S.scripts.map(s => s.name)")
+            check('«На график» puts the strategy on the chart', any('EMA cross' in s for s in sc), str(sc))
+            await pg.click('.sr-rep'); await pg.wait_for_timeout(1200)
+            rep = await pg.evaluate("(() => { const d = document.querySelector('.vd-dlg.vd-rep'); return d ? d.innerText.slice(0, 60) : null; })()")
+            await pg.screenshot(path='/tmp/search_report.png')
+            check('«Открыть отчёт» shows the full validation report', rep is not None, (rep or '').replace('\n', ' '))
+            toast = await pg.evaluate("[...document.querySelectorAll('.wt-toast')].map(x => x.innerText).join(' || ')")
+            check('end toast', 'Автопоиск закончен' in toast, toast.replace('\n', ' | ')[:120])
+            check('no page errors', not errs, '; '.join(errs)[:300])
+            await b.close()
+    finally:
+        srv.kill()
+    print(f"\n{sum(rows)}/{len(rows)} passed"); sys.exit(0 if all(rows) else 1)
+asyncio.run(main())

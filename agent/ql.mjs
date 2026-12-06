@@ -32,7 +32,7 @@ const SID = process.env.QL_SID || '';
 const base = `http://127.0.0.1:${PORT}`;
 
 async function post(p, body) {
-  const r = await fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sid: SID, ...body }) });
+  const r = await fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ql-sid': String(SID || '') }, body: JSON.stringify({ sid: SID, ...body }) });
   return r.json();
 }
 // --head N (any command): print only the first N lines of the answer — instead of `| head`, which the session refuses
@@ -47,7 +47,9 @@ const out = r => { console.log(clip(r.ok ? r.summary : `ERROR: ${r.error}`)); pr
 
 const [cmd, ...rest] = argv;
 try {
-  if (cmd === 'run' && rest[0]) {
+  if (cmd === 'attempt' && rest[0]) { // auto-search: one strategy on the development data
+    out(await post('/api/agent/attempt', { code: fs.readFileSync(path.resolve(rest[0]), 'utf8'), logic: rest.slice(1).join(' ') }));
+  } else if (cmd === 'run' && rest[0]) {
     out(await post('/api/agent/run', { code: fs.readFileSync(path.resolve(rest[0]), 'utf8') }));
   } else if (cmd === 'chart' && rest[0]) {
     out(await post('/api/agent/chart', { symbol: rest[0], interval: rest[1] }));

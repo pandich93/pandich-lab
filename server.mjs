@@ -12,6 +12,7 @@ import { buildReport, tradeCost, pnlScale, metrics as valMetrics } from './valid
 import { baseline as fwBaseline, compare as fwCompare, summarizeForward, RULES as FW_RULES } from './forward.mjs';
 import { makeRepaintTracker, lintRepaint, summarizeRepaint, compareWarmup } from './repaint.mjs';
 import { archiveInstrument, archiveBars, archiveRange } from './history.mjs';
+import { DEV_SHARE, HOLD_MAX, PER_TURN, CRITERIA, normCriteria, holdCriteria, splitBars, evaluate, gates, closeness, firstFail, brief, familyOf } from './search.mjs';
 import { createRequire } from 'node:module';
 const PCore = createRequire(import.meta.url)('./public/profile-core.js'); // Market Profile (shared with the chart)
 
@@ -35,7 +36,7 @@ const HOME = process.env.QL_HOME ? path.resolve(process.env.QL_HOME) : __dirname
 const DESKTOP = process.env.QL_DESKTOP === '1';
 if (HOME !== __dirname) { // agent workspace lives in HOME; refresh the shipped agent files + library on every start (app updates)
   fs.mkdirSync(path.join(HOME, 'agent', 'work'), { recursive: true });
-  for (const f of ['ql.mjs', 'commands.mjs', 'system.md', 'video.md', 'research.md']) {
+  for (const f of ['ql.mjs', 'commands.mjs', 'system.md', 'video.md', 'research.md', 'autosearch.md']) {
     try {
       const src = path.join(__dirname, 'agent', f), dst = path.join(HOME, 'agent', f);
       // system.md gets the command index from agent/commands.mjs — the one place commands are described
@@ -823,6 +824,19 @@ async function validationDefaults(symbol, interval, title = '') {
   const prevTrials = trialsOf(loadTrials(), title || 'Script');
   return { src, ann: annFor(src), barSpread: Number.isFinite(sp), medianSpread: Number.isFinite(sp) ? sp : null, lastClose: last, suggest, maxCells: VAL_MAX_CELLS, maxBars: src === 'mock' ? 5000 : VAL_MAX_BARS, prevTrials };
 }
+// spread / slippage / commission for a test on these bars (c: what the user or validationDefaults() set)
+function buildCosts(bars, c = {}) {
+  const spreadBy = new Map(); for (const b of bars) if (b.spread > 0) spreadBy.set(Math.floor(b.openTime / 1000), b.spread);
+  // per-bar broker spread: MT5 history often stores 0 (or the bar's minimum) on older bars, especially on raw/ECN accounts →
+  // never charge less than the median non-zero spread; spikes above it (news, rollover) are charged as recorded
+  const wantPerBar = c.spread === null || c.spread === undefined || c.spread === '';
+  const med = medianOf([...spreadBy.values()]), cover = bars.length ? spreadBy.size / bars.length : 0;
+  let costs;
+  if (wantPerBar && Number.isFinite(med)) costs = { spread: med, spreadAt: t => Math.max(spreadBy.get(t) || 0, med), source: 'спред брокера по барам', coverage: cover };
+  else if (wantPerBar) costs = { spread: +(bars[bars.length - 1].close * 0.0001).toPrecision(2), spreadAt: null, source: 'оценка: у брокера нет спреда в истории' };
+  else costs = { spread: Math.max(0, Number(c.spread) || 0), spreadAt: null, source: 'заданы вручную' };
+  return Object.assign(costs, { slip: Math.max(0, Number(c.slip) || 0), commPct: Math.max(0, Number(c.commPct) || 0) });
+}
 function startValidation(spec, onProgress) {
   const axes = (spec.axes || []).filter(a => a && a.key && Array.isArray(a.values) && a.values.length).map(a => ({ key: String(a.key), label: String(a.label || a.key), values: a.values.slice(0, 60), numeric: a.values.every(v => typeof v === 'number') }));
   const total = axes.reduce((p, a) => p * a.values.length, 1);
@@ -866,22 +880,12 @@ async function runValidation(job, spec) {
     if (job.onProgress && (i % 3 === 0 || i === job.total - 1)) job.onProgress(job);
   }
   if (cells.every(c => c.error)) throw new Error(`Скрипт падает на всех наборах: ${cells[0].error}`);
-  const spreadBy = new Map(); for (const b of bars) if (b.spread > 0) spreadBy.set(Math.floor(b.openTime / 1000), b.spread);
-  const c = spec.costs || {};
-  // per-bar broker spread: MT5 history often stores 0 (or the bar's minimum) on older bars, especially on raw/ECN accounts →
-  // never charge less than the median non-zero spread; spikes above it (news, rollover) are charged as recorded
-  const wantPerBar = c.spread === null || c.spread === undefined || c.spread === '';
-  const med = medianOf([...spreadBy.values()]), cover = bars.length ? spreadBy.size / bars.length : 0;
-  let costs;
-  if (wantPerBar && Number.isFinite(med)) costs = { spread: med, spreadAt: t => Math.max(spreadBy.get(t) || 0, med), source: 'спред брокера по барам', coverage: cover };
-  else if (wantPerBar) costs = { spread: +(bars[bars.length - 1].close * 0.0001).toPrecision(2), spreadAt: null, source: 'оценка: у брокера нет спреда в истории' };
-  else costs = { spread: Math.max(0, Number(c.spread) || 0), spreadAt: null, source: 'заданы вручную' };
-  Object.assign(costs, { slip: Math.max(0, Number(c.slip) || 0), commPct: Math.max(0, Number(c.commPct) || 0) });
+  const costs = buildCosts(bars, spec.costs || {});
   const days = [...new Set(bars.map(b => Math.floor(b.openTime / 86400000)))];
   const all = loadTrials(), key = trialsKey(code), prev = all[key] || { trials: 0, runs: [] };
   // inside a research session the deflation counts every idea tested so far + this strategy's own earlier runs outside the session
   const rs = spec.research ? rsLoad(spec.research) : null;
-  const before = rs ? rs.trials + Math.max(0, trialsOf(all, key) - (rs.byTitle[key] || 0)) : trialsOf(all, key);
+  const before = (rs ? rs.trials + Math.max(0, trialsOf(all, key) - (rs.byTitle[key] || 0)) : trialsOf(all, key)) + Math.max(0, Number(spec.trialsExtra) || 0); // an auto-search adds every attempt it made
   const report = buildReport({ axes: spec.axes, cells, costs, trialsBefore: before, minTrades: 10,
     bars: { from: Math.floor(bars[0].openTime / 1000), to: Math.floor(bars[bars.length - 1].closeTime / 1000), days, ann: annFor(src), capital: capital || 10000, count: bars.length } });
   report.meta = { title: title || pineTitle(code), symbol, interval, src, dataNote: bars.note || '', broker: src === 'mt5' ? (MT5.info?.server || '') : src === 'archive' ? 'архив Dukascopy' : src, baseInputs: base, prevTrials: before, barsRequested: wantBars, ms: Date.now() - job.startedAt, at: new Date().toISOString() };
@@ -891,6 +895,190 @@ async function runValidation(job, spec) {
   if (rs && spec.idea) rsRecord(rs, rsSafe(spec.idea), { ...job, report }, key);
   job.state = 'done'; job.onProgress && job.onProgress(job);
 }
+// ───────────────────────── AUTO-SEARCH: Panda writes strategies for hours, the app scores them; held-out data opened ≤ HOLD_MAX times ─────────────────────────
+const SEARCH_DIR = path.join(DATA_DIR, 'search');
+const SR = { map: new Map(), running: new Set(), turnSid: new Map() };
+const srSafe = x => String(x || '').replace(/[^a-z0-9]/gi, '').slice(0, 24);
+const srDir = id => path.join(SEARCH_DIR, srSafe(id));
+function srSave(S) {
+  try { fs.mkdirSync(srDir(S.id), { recursive: true }); const { _bars, _dev, _costs, _ctx, _queue, ...rest } = S; fs.writeFileSync(path.join(srDir(S.id), 'search.json'), JSON.stringify(rest)); } catch (e) { console.log(`search: save ${e.message}`); }
+}
+function srLoad(id) {
+  id = srSafe(id); if (SR.map.has(id)) return SR.map.get(id);
+  try { const S = JSON.parse(fs.readFileSync(path.join(srDir(id), 'search.json'), 'utf8')); if (S.state === 'running' || S.state === 'starting') S.state = 'paused'; SR.map.set(id, S); return S; } catch { return null; }
+}
+function srList() {
+  let ids = []; try { ids = fs.readdirSync(SEARCH_DIR); } catch { /* none yet */ }
+  return ids.map(srLoad).filter(Boolean).sort((a, b) => b.created - a.created);
+}
+const srElapsed = S => (S.elapsedMs || 0) + (S.state === 'running' && S.runStart ? Date.now() - S.runStart : 0);
+function srView(S, full = false) {
+  const A = S.attempts || [], cnt = st => A.filter(a => a.stage === st).length;
+  const funnel = { attempts: A.length, errors: cnt('error'), devFail: cnt('dev-fail'), devPass: A.filter(a => a.devPass).length, repaint: cnt('repaint'), holdFail: cnt('hold-fail'), holdSpent: cnt('hold-spent'), holdPass: A.filter(a => a.holdPass).length, passed: A.filter(a => a.passed).length };
+  const failBy = {}; for (const a of A) if (a.stage === 'dev-fail' && a.failKey) failBy[a.failKey] = (failBy[a.failKey] || 0) + 1;
+  const v = { id: S.id, task: S.task, symbol: S.symbol, interval: S.interval, direction: S.direction, style: S.style, model: S.model, limits: S.limits, criteria: S.criteria, holdCriteria: S.holdCriteria,
+    state: S.state, note: S.note || '', stopReason: S.stopReason || '', created: S.created, elapsedMs: srElapsed(S), holdLooks: S.holdLooks, holdMax: HOLD_MAX, devShare: S.devShare, bars: S.bars, broker: S.broker, costsNote: S.costsNote,
+    funnel, failBy, turns: S.turns || 0, feed: (S.feed || []).slice(-12) };
+  v.attempts = A.map(a => ({ n: a.n, title: a.title, logic: a.logic, stage: a.stage, fail: a.fail, score: a.score, dev: a.dev, hold: a.hold, devPass: a.devPass, holdPass: a.holdPass, passed: a.passed, validation: a.validation, error: a.error, at: a.at,
+    ...(full || a.holdPass ? { eqDev: a.eqDev, eqHold: a.eqHold, gates: a.gates, holdGates: a.holdGates } : {}) }));
+  return v;
+}
+function srFeed(S, text) { (S.feed ||= []).push({ t: Date.now(), text: String(text).slice(0, 300) }); if (S.feed.length > 60) S.feed = S.feed.slice(-60); }
+const srDown = (eq, n = 160) => { if (eq.length <= n) return eq; const out = []; for (let i = 0; i < n; i++) out.push(eq[Math.round(i * (eq.length - 1) / (n - 1))]); return out; };
+const srRound = m => ({ n: m.n, net: +(+m.net).toFixed(2), pf: Number.isFinite(m.pf) ? +m.pf.toFixed(3) : (m.pf === Infinity ? 'inf' : null), ddPct: Number.isFinite(m.ddPct) ? +m.ddPct.toFixed(2) : null, sharpe: Number.isFinite(m.sharpe) ? +m.sharpe.toFixed(3) : null, win: Number.isFinite(m.win) ? +(m.win * 100).toFixed(1) : null, years: +(+m.years).toFixed(2) });
+const tradesOf = res => res.strategy.closedtrades.filter(t => t.exit_time).map(t => ({ et: t.entry_time, xt: t.exit_time, size: t.size, ep: t.entry_price, xp: t.exit_price, profit: t.profit }));
+
+// bars, the 70/30 split and the costs — once per run (and again after a restart: the split stays at the stored date)
+async function srPrepare(S) {
+  if (S._bars) return;
+  const d = await validationDefaults(S.symbol, S.interval);
+  const want = Math.min(d.maxBars, S.wantBars || 20000);
+  let bars = await getBars(S.symbol, S.interval, want, true, VAL_MAX_BARS).catch(() => []);
+  if ((bars.src || sourceFor(S.symbol)) !== 'binance' && bars.length < want * 0.9 && archiveInstrument((MT5.symbols.get(S.symbol) || {}).name || S.symbol)) {
+    try { srFeed(S, 'Загружаю длинную историю из архива котировок…'); const deep = await deepBars(S.symbol, S.interval, want, bars, null); if (deep) bars = deep; } catch (e) { srFeed(S, `архив котировок: ${e.message}`); }
+  }
+  if (bars.length < 1000) throw new Error(`Мало истории для автопоиска: ${bars.length} баров (нужно ≥ 1000)`);
+  const src = bars.src || sourceFor(S.symbol);
+  if (!S.bars) {
+    const sp = splitBars(bars, S.devShare);
+    S.bars = { ...sp, devBars: sp.cut, holdBars: bars.length - sp.cut, src };
+  }
+  S._bars = bars.filter(b => b.openTime / 1000 < S.bars.holdTo);
+  S._dev = S._bars.filter(b => b.openTime / 1000 < S.bars.holdFrom);
+  S._costs = buildCosts(S._bars, d.suggest);
+  S.costsNote = `${S._costs.source}${S._costs.slip ? `, проскальзывание ${S._costs.slip}` : ''}${S._costs.commPct ? `, комиссия ${S._costs.commPct}%` : ''}`;
+  S.broker = src === 'mt5' ? (MT5.info?.server || 'MT5') : src === 'archive' ? 'архив котировок' : src;
+  S._ctx = { days: [...new Set(S._bars.map(b => Math.floor(b.openTime / 86400000)))], ann: annFor(src) };
+}
+
+async function srAttempt(S, st, code, logic) {
+  const n = S.attempts.length + 1, title = pineTitle(code) || `A${n}`;
+  const a = { n, at: Date.now(), title, logic: String(logic || '').slice(0, 240), family: familyOf(title, logic), stage: 'running', score: 0 };
+  try { fs.mkdirSync(srDir(S.id), { recursive: true }); fs.writeFileSync(path.join(srDir(S.id), `A${n}.pine`), code, 'utf8'); } catch { /* keep going */ }
+  S.attempts.push(a); S.trials = S.attempts.length;
+  try {
+    const res = await runPine({ code, symbol: S.symbol, interval: S.interval, barsIn: S._dev });
+    if (!res.strategy) throw new Error('скрипт не вернул сделок strategy()');
+    const capital = res.strategy.initial_capital || 10000, trades = tradesOf(res);
+    const wrongDir = S.direction === 'long' ? trades.some(t => t.size < 0) : S.direction === 'short' ? trades.some(t => t.size > 0) : false;
+    const ev = evaluate(trades, { from: S.bars.devFrom, to: S.bars.holdFrom, costs: S._costs, days: S._ctx.days, ann: S._ctx.ann, capital });
+    a.capital = capital; a.dev = srRound(ev.m); a.gates = gates(ev.val, S.criteria); a.score = closeness(a.gates); a.eqDev = srDown(ev.eq);
+    if (wrongDir) a.gates.unshift({ k: 'dir', ok: false, v: null, need: null, text: `направление: есть сделки ${S.direction === 'long' ? 'в шорт' : 'в лонг'}` });
+    const f = firstFail(a.gates);
+    if (f) { a.stage = 'dev-fail'; a.fail = f.text; a.failKey = f.k; }
+    else { a.stage = 'dev-pass'; a.devPass = true; S._queue = (S._queue || Promise.resolve()).then(() => srFinalist(S, a, code)).catch(e => { a.stage = 'error'; a.error = e.message; srSave(S); }); }
+  } catch (e) { a.stage = 'error'; a.error = String(e.message || e).slice(0, 300); }
+  srFeed(S, `#${n} ${title}: ${a.error ? 'ошибка — ' + a.error : a.fail ? 'не прошла — ' + a.fail : 'прошла критерии на данных разработки → проверка на отложенных'}`);
+  srSave(S);
+  const G = (a.gates || []).map(g => `${g.ok ? '✓' : '✗'} ${g.text}`).join('; ');
+  return a.error ? `#${n} ${title}: ERROR ${a.error}`
+    : `#${n} ${title} — development data ${iso(S.bars.devFrom * 1000).slice(0, 10)}…${iso(S.bars.holdFrom * 1000).slice(0, 10)}: ${a.dev.n} trades, net ${a.dev.net}, PF ${a.dev.pf}, max DD ${a.dev.ddPct}%, Sharpe ${a.dev.sharpe}, win ${a.dev.win}%.\nCriteria: ${G}.\n`
+      + (a.devPass ? `PASSED every criterion → queued for the repaint check and the held-out check (opening ${S.holdLooks + 1} of ${HOLD_MAX}); you will see pass / fail in the next brief.` : `FAILED: ${a.fail}. Closeness score ${a.score}/100.`)
+      + `\nAttempts used: ${S.attempts.length}/${S.limits.attempts}; this turn: ${st.turnAttempts}/${PER_TURN}.`;
+}
+const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+
+// a candidate that passed on development data: repaint → held-out (pass/fail, ≤ HOLD_MAX openings) → full validation with every attempt counted
+async function srFinalist(S, a, code) {
+  const wait = async job => { while (job.state === 'running') await new Promise(r => setTimeout(r, 500)); return job; };
+  const rj = await wait(startRepaint({ code, symbol: S.symbol, interval: S.interval, check: 120 }));
+  if (rj.state === 'done' && rj.report && ['repaints', 'error'].includes(rj.report.verdict.code)) {
+    a.stage = 'repaint'; a.fail = `перерисовка: ${rj.report.verdict.title}`; srFeed(S, `#${a.n}: ${a.fail} — отклонена`); srSave(S); return;
+  }
+  if (S.holdLooks >= HOLD_MAX) { a.stage = 'hold-spent'; a.fail = 'отложенные данные израсходованы'; srFeed(S, `#${a.n}: прошла критерии, но отложенные данные уже открывались ${HOLD_MAX} раз`); srSave(S); return; }
+  S.holdLooks++; a.holdLook = S.holdLooks;
+  const res = await runPine({ code, symbol: S.symbol, interval: S.interval, barsIn: S._bars });
+  const ev = evaluate(tradesOf(res), { from: S.bars.holdFrom, to: S.bars.holdTo, entryFrom: S.bars.holdFrom, costs: S._costs, days: S._ctx.days, ann: S._ctx.ann, capital: res.strategy.initial_capital || 10000 });
+  a.hold = srRound(ev.m); a.holdGates = gates(ev.val, S.holdCriteria); a.eqHold = srDown(ev.eq);
+  const f = firstFail(a.holdGates);
+  if (f) { a.stage = 'hold-fail'; a.fail = `отложенные: ${f.text}`; srFeed(S, `#${a.n}: не выдержала отложенные данные (${f.text})`); srSave(S); return; }
+  a.stage = 'hold-pass'; a.holdPass = true; srFeed(S, `#${a.n}: выдержала отложенные данные → полная проверка (регион, walk-forward, CPCV, Монте-Карло)`); srSave(S);
+  // full validation: a small grid around the defaults (±20% of the first two numeric inputs), every attempt of this search in the deflation
+  let meta = []; try { meta = new Indicator(code).getInputsMeta(); } catch { /* compiled above */ }
+  const num = meta.filter(m => (m.type === 'int' || m.type === 'float') && Number.isFinite(Number(m.defval))).slice(0, 2);
+  const axes = num.length ? num.map(m => { const v = Number(m.defval), vs = [v * 0.8, v, v * 1.2].map(x => (m.type === 'int' ? Math.max(1, Math.round(x)) : +x.toPrecision(4))); return { key: m.varId || m.id || m.title, label: m.title || m.name, values: [...new Set(vs)] }; })
+    : [{ key: (meta[0] && (meta[0].varId || meta[0].id || meta[0].title)) || 'x', label: 'по умолчанию', values: [meta[0] ? meta[0].defval : 0] }];
+  try {
+    const vj = await wait(startValidation({ code, symbol: S.symbol, interval: S.interval, bars: S._bars.length, axes, costs: { spread: null, slip: S._costs.slip, commPct: S._costs.commPct }, trialsExtra: S.attempts.length }));
+    if (vj.state !== 'done') throw new Error(vj.error || vj.state);
+    const r = vj.report; try { fs.writeFileSync(path.join(srDir(S.id), `A${a.n}.report.json`), JSON.stringify(r)); } catch { /* keep in memory */ }
+    a.validation = { verdict: r.verdict, regionMean: r.region ? r.region.mean : null, regionSE: r.region ? r.region.se : null, dsr: r.dsr ? r.dsr.deflated : null, trials: r.trials, cpcv: r.cpcv ? { median: r.cpcv.pathMedian, pbo: r.cpcv.pbo } : null };
+    a.stage = 'validated'; a.passed = ['forward', 'check'].includes(r.verdict.code);
+    srFeed(S, `#${a.n}: полная проверка — ${r.verdict.title} (испытаний с учётом автопоиска: ${r.trials})`);
+    if (a.passed && S.stopOnPass && S.state === 'running') { S.state = 'stopping'; S.stopReason = 'passed'; srKillTurn(S); }
+  } catch (e) { a.stage = 'error'; a.error = `полная проверка: ${e.message}`; }
+  srSave(S);
+}
+function srKillTurn(S) { const sid = SR.turnSid.get(S.id), st = sid && live.get(sid); try { st && st.child && st.child.kill(); } catch { /* gone */ } }
+function srBudgetLeft(S) {
+  if (S.attempts.length >= S.limits.attempts) return 'attempts';
+  if (srElapsed(S) >= S.limits.minutes * 60000) return 'time';
+  return null;
+}
+async function srNotify(S) {
+  const v = srView(S), best = S.attempts.filter(a => a.passed);
+  const why = { passed: 'найдена стратегия', attempts: 'исчерпан лимит попыток', time: 'исчерпано время', user: 'остановлен', idle: 'Panda перестала присылать попытки', error: 'ошибка', limit: 'упёрлись в лимит подписки Claude' }[S.stopReason] || S.stopReason;
+  const text = `🔎 <b>Автопоиск ${htmlEsc(S.symbol)} ${htmlEsc(S.interval)}</b>: ${htmlEsc(why)}\nПопыток ${v.funnel.attempts}, прошли разработку ${v.funnel.devPass}, выдержали отложенные ${v.funnel.holdPass}, полная проверка ✓ ${v.funnel.passed}.`
+    + (best.length ? `\n${best.slice(0, 3).map(a => `• #${a.n} ${htmlEsc(a.title)} — ${htmlEsc(a.validation.verdict.title)}`).join('\n')}` : '') + '\n<i>Pandich Lab</i>';
+  if (S.telegram !== false && tg().token && tg().chatId) { try { await tgSend(text); } catch (e) { console.log(`search: telegram ${e.message}`); } }
+}
+async function srLoop(S) {
+  if (SR.running.has(S.id)) return; SR.running.add(S.id);
+  S.state = 'running'; S.runStart = Date.now(); S.note = ''; S.stopReason = ''; srSave(S);
+  let errs = 0, idle = 0;
+  try {
+    await srPrepare(S);
+    srFeed(S, `Данные: ${S.bars.total} баров, разработка ${S.bars.devBars}, отложено ${S.bars.holdBars}. Издержки: ${S.costsNote}.`);
+    while (S.state === 'running') {
+      const out = srBudgetLeft(S); if (out) { S.stopReason = out; break; }
+      const sid = `search-${S.id}-${(S.turns = (S.turns || 0) + 1)}`;
+      const st = { search: S.id, turnAttempts: 0, ccSession: null };
+      live.set(sid, st); SR.turnSid.set(S.id, sid);
+      const keepActive = lastActiveSid; let failed = null;
+      try {
+        await agentTurnClaudeCode({ sessionId: sid, text: brief(S), mode: 'autosearch', model: S.model, symbol: S.symbol, interval: S.interval, limit: 300 },
+          ev => { if (ev.type === 'text' && ev.text) srFeed(S, `Panda: ${ev.text.trim().split('\n')[0]}`); });
+      } catch (e) { failed = e; }
+      finally { live.delete(sid); SR.turnSid.delete(S.id); lastActiveSid = keepActive; }
+      if (S.state !== 'running') break;
+      if (failed) {
+        const m = failed.message || String(failed);
+        if (/usage limit|rate limit|limit reached|quota|5-hour|weekly limit|credit/i.test(m)) { S.state = 'limit'; S.stopReason = 'limit'; S.note = `Лимит подписки Claude: ${m.slice(0, 200)}. Нажмите «Продолжить», когда лимит обновится.`; break; }
+        srFeed(S, `ошибка хода: ${m.slice(0, 200)}`);
+        if (++errs >= 3) { S.state = 'error'; S.stopReason = 'error'; S.note = m.slice(0, 300); break; }
+        continue;
+      }
+      errs = 0;
+      if (!st.turnAttempts) { if (++idle >= 3) { S.stopReason = 'idle'; break; } } else idle = 0;
+      srSave(S);
+    }
+    if (S._queue) { srFeed(S, 'Жду проверку последних кандидатов…'); await S._queue; }
+  } catch (e) { S.state = 'error'; S.stopReason = 'error'; S.note = String(e.message || e).slice(0, 300); }
+  finally {
+    S.elapsedMs = (S.elapsedMs || 0) + (Date.now() - S.runStart); S.runStart = 0;
+    if (S.state === 'running' || S.state === 'stopping') S.state = S.stopReason === 'user' ? 'stopped' : 'done';
+    SR.running.delete(S.id); srSave(S);
+    srNotify(S).catch(() => {});
+    console.log(`search ${S.id}: ${S.state} (${S.stopReason || ''}), ${S.attempts.length} attempts, held-out openings ${S.holdLooks}`);
+  }
+}
+function srStart(b) {
+  const symbol = String(b.symbol || '').toUpperCase(), interval = normTf(b.interval);
+  if (!symbol || !interval) throw new Error('Нет символа или таймфрейма');
+  const task = String(b.task || '').trim().slice(0, 600); if (!task) throw new Error('Опишите, что искать');
+  const minutes = Math.max(5, Math.min(8 * 60, Number(b.minutes) || 120)), attempts = Math.max(3, Math.min(300, Number(b.attempts) || 60));
+  const criteria = normCriteria(b.criteria || {});
+  const S = { id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), created: Date.now(), task, symbol, interval,
+    direction: ['long', 'short'].includes(b.direction) ? b.direction : 'both', style: String(b.style || '').slice(0, 80),
+    model: CFG.models.includes(b.model) ? b.model : (CFG.models.includes('sonnet') ? 'sonnet' : CFG.defaultModel),
+    limits: { minutes, attempts }, criteria, holdCriteria: holdCriteria(criteria, DEV_SHARE), devShare: DEV_SHARE, stopOnPass: b.stopOnPass !== false, telegram: b.telegram !== false,
+    wantBars: Math.max(2000, Math.min(VAL_MAX_BARS, Number(b.bars) || 20000)),
+    state: 'starting', attempts: [], trials: 0, holdLooks: 0, turns: 0, elapsedMs: 0, feed: [] };
+  SR.map.set(S.id, S); srSave(S);
+  srLoop(S).catch(e => console.log(`search: ${e.message}`));
+  return S;
+}
+
 // ───────── LONG HISTORY: forex / metals / indices from the public quote archive when the broker keeps too little ─────────
 const HIST_DIR = path.join(DATA_DIR, 'history');
 const HJOBS = new Map();
@@ -2026,7 +2214,8 @@ async function agentTurnClaudeCode(body, emit) {
     pic: 'rebuild what is shown on the attached image as Pine',
     ideas: 'suggest data-driven tool ideas for this market (short list); build one only if asked',
     video: 'strategy from a video — Read video.md first',
-    research: 'research — Read research.md first'
+    research: 'research — Read research.md first',
+    autosearch: 'automatic strategy search turn — Read autosearch.md first'
   };
   const LEGACY = { chart: 'look', indicator: 'build', strategy: 'test', fix: 'code', screenshot: 'pic', brainstorm: 'ideas' };
   if (LEGACY[body.mode]) body.mode = LEGACY[body.mode];
@@ -2059,7 +2248,7 @@ async function agentTurnClaudeCode(body, emit) {
     const isWin = process.platform === 'win32';
     const cmd = isWin ? (process.env.ComSpec || 'cmd.exe') : CFG.claudeBin;
     const cmdArgs = isWin ? ['/d', '/s', '/c', `"${[quoteArg(CFG.claudeBin), ...args.map(quoteArg)].join(' ')}"`] : args;
-    const child = spawn(cmd, cmdArgs, {
+    const child = st.child = spawn(cmd, cmdArgs, {
       cwd: path.join(HOME, 'agent'),
       env,
       windowsHide: true,
@@ -2778,6 +2967,7 @@ const STATIC = {
   '/forward.js': ['public/forward.js', 'text/javascript; charset=utf-8'],
   '/watchlist.js': ['public/watchlist.js', 'text/javascript; charset=utf-8'],
   '/broker.js': ['public/broker.js', 'text/javascript; charset=utf-8'],
+  '/search.js': ['public/search.js', 'text/javascript; charset=utf-8'],
   '/profile-core.js': ['public/profile-core.js', 'text/javascript; charset=utf-8'],
   '/profile.js': ['public/profile.js', 'text/javascript; charset=utf-8'],
   '/journal.js': ['public/journal.js', 'text/javascript; charset=utf-8'],
@@ -3129,6 +3319,50 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/reset') {
       const b = await readBody(req); const sid = String(b.sessionId || 'default');
       sessions.delete(sid); live.delete(sid); return sendJSON(res, 200, { ok: true });
+    }
+    // an auto-search turn may only submit attempts: charts, history, the journal and tests would show the held-out period
+    if (url.pathname.startsWith('/api/agent/') && String(req.headers['x-ql-sid'] || '').startsWith('search-') && url.pathname !== '/api/agent/attempt')
+      return sendJSON(res, 200, { ok: false, error: 'Auto-search turn: only `node ql.mjs attempt <file.pine> "<logic>"` works here (development data only). Charts, history, journal and tests are off on purpose.' });
+    if (req.method === 'POST' && url.pathname === '/api/agent/attempt') {
+      const b = await readBody(req), st = live.get(String(b.sid || '')), S = st && st.search ? SR.map.get(st.search) : null;
+      if (!S) return sendJSON(res, 200, { ok: false, error: 'attempt works only inside an auto-search turn' });
+      if (S.state !== 'running') return sendJSON(res, 200, { ok: false, error: `the search is ${S.state} — end the turn` });
+      if (st.turnAttempts >= PER_TURN) return sendJSON(res, 200, { ok: false, error: `${PER_TURN} attempts per turn — end the turn now with one short line` });
+      if (srBudgetLeft(S)) return sendJSON(res, 200, { ok: false, error: 'the budget is spent — end the turn' });
+      const code = String(b.code || '');
+      if (!/^\s*strategy\s*\(/m.test(code)) return sendJSON(res, 200, { ok: false, error: 'not a strategy(): every attempt is a complete Pine v6 strategy with entries and exits' });
+      st.turnAttempts++;
+      try { return sendJSON(res, 200, { ok: true, summary: await srAttempt(S, st, code, b.logic) }); }
+      catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
+    }
+    // the app's auto-search screen
+    if (req.method === 'GET' && url.pathname === '/api/search') return sendJSON(res, 200, { ok: true, criteria: Object.fromEntries(Object.entries(CRITERIA).map(([k, d]) => [k, { label: d.label, dir: d.dir, def: d.def, step: d.step, hint: d.hint }])), devShare: DEV_SHARE, holdMax: HOLD_MAX, models: CFG.models, searches: srList().slice(0, 30).map(S => srView(S)) });
+    if (req.method === 'POST' && url.pathname === '/api/search/start') {
+      if (!localOrigin(req)) return sendJSON(res, 403, { error: 'forbidden origin' });
+      if (CFG.backend === 'api') return sendJSON(res, 200, { ok: false, error: 'Автопоиск работает с Claude Code (подписка); в режиме API-ключа он не включён.' });
+      try { const S = srStart(await readBody(req)); return sendJSON(res, 200, { ok: true, search: srView(S) }); }
+      catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
+    }
+    { const m = url.pathname.match(/^\/api\/search\/(s[a-z0-9]+)(?:\/(stop|resume|delete|code|report))?(?:\/(\d+))?$/);
+      if (m) {
+        const S = srLoad(m[1]); if (!S) return sendJSON(res, 200, { ok: false, error: 'нет такого автопоиска' });
+        if (!m[2] && req.method === 'GET') return sendJSON(res, 200, { ok: true, search: srView(S, true) });
+        if ((m[2] === 'code' || m[2] === 'report') && req.method === 'GET') {
+          const f = path.join(srDir(S.id), `A${Number(m[3])}${m[2] === 'code' ? '.pine' : '.report.json'}`);
+          if (!fs.existsSync(f)) return sendJSON(res, 200, { ok: false, error: 'нет файла' });
+          return sendJSON(res, 200, m[2] === 'code' ? { ok: true, code: fs.readFileSync(f, 'utf8') } : { ok: true, report: JSON.parse(fs.readFileSync(f, 'utf8')) });
+        }
+        if (req.method === 'POST') {
+          if (!localOrigin(req)) return sendJSON(res, 403, { error: 'forbidden origin' });
+          if (m[2] === 'stop') { if (SR.running.has(S.id)) { S.state = 'stopping'; S.stopReason = 'user'; srKillTurn(S); } else { S.state = 'stopped'; srSave(S); } return sendJSON(res, 200, { ok: true }); }
+          if (m[2] === 'resume') {
+            if (SR.running.has(S.id)) return sendJSON(res, 200, { ok: true });
+            if (srBudgetLeft(S)) return sendJSON(res, 200, { ok: false, error: 'Бюджет этого автопоиска исчерпан — запустите новый.' });
+            srLoop(S).catch(e => console.log(`search: ${e.message}`)); return sendJSON(res, 200, { ok: true });
+          }
+          if (m[2] === 'delete') { if (SR.running.has(S.id)) return sendJSON(res, 200, { ok: false, error: 'Сначала остановите автопоиск' }); SR.map.delete(S.id); try { fs.rmSync(srDir(S.id), { recursive: true, force: true }); } catch { /* gone */ } return sendJSON(res, 200, { ok: true }); }
+        }
+      }
     }
     // Called by agent/ql.mjs from inside the Claude Code session
     if (req.method === 'POST' && url.pathname === '/api/agent/run') {

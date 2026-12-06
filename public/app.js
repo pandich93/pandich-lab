@@ -1020,6 +1020,11 @@ const TASKS = {
     'Есть ли перевес у пробоя азиатского диапазона по сравнению с откатом к EMA? Проверь обе идеи',
     'Исследуй, работает ли возврат к VWAP внутри дня на золоте'],
     ph: ['Опишите цель исследования — Panda сформулирует несколько идей и проверит каждую', 'Например: найди логику входа с перевесом на XAUUSD H1'] },
+  search: { name: 'Автопоиск', icon: 'strategy', search: true, ex: [
+    'Найди трендовую стратегию на этом графике: пробой или откат по тренду',
+    'Найди стратегию возврата к среднему для внутридневной торговли',
+    'Найди стратегию на пробой после сжатия волатильности'],
+    ph: ['Опишите, какие стратегии искать — дальше откроется план автопоиска: время, число попыток, критерии', 'Например: трендовые идеи на золоте H1'] },
   video: { name: 'Из видео', icon: 'video', prefix: true, ex: [
     'Разбери стратегию из этого видео, сделай индикатор и проверь её честно: ',
     'Сделай индикатор точно как в этом видео: ',
@@ -1028,7 +1033,7 @@ const TASKS = {
   ideas: { name: 'Идеи', icon: 'brainstorm', ideas: true, ex: [],
     ph: ['Например: какие инструменты помогут торговать золото внутри дня?'] },
 };
-const TASK_ORDER = ['look', 'build', 'test', 'research', 'video', 'alert', 'code', 'pic', 'ideas'];
+const TASK_ORDER = ['look', 'build', 'test', 'research', 'search', 'video', 'alert', 'code', 'pic', 'ideas'];
 const LEGACY_TASK = { chart: 'look', indicator: 'build', strategy: 'test', fix: 'code', screenshot: 'pic', brainstorm: 'ideas' };
 let curTask = store.get('ql.task', 'build'); if (!TASKS[curTask]) curTask = 'build';
 let ideasOffset = 0, phIdx = 0, examplesOpen = true;
@@ -1346,6 +1351,8 @@ async function send(text, opts = {}) {
   if (!text) text = ((window.QLI18n && window.QLI18n.t) || (x => x))(curTask === 'pic' ? 'Собери похожий индикатор по этой картинке' : 'Посмотри на вложение');
   // a YouTube link always gets a fresh chat: an old conversation makes Panda reuse an earlier (possibly wrong) formalisation
   if (YT_LINK.test(text) && msgs.querySelector('.msg')) { await newChat(); addMsg('note', esc(tPop('Новый чат: видео разбирается с нуля. Прошлый разговор — в истории.'))); }
+  // «Автопоиск»: the request opens the search plan (time, attempts, criteria); nothing goes to Panda's chat
+  if (curTask === 'search' && window.QLSearch) { const CI0 = chatTarget().info(); $('prompt').value = ''; autoGrow(); window.QLSearch.plan(text, CI0); return; }
   const atts = S.attach.slice(); S.attach = []; renderAttach();
   const C = chatTarget(), CI = C.info(), local = C === CELL_API;
   if ((opts.snap || TASKS[curTask].snap) && !atts.some(a => a.chart)) { try { atts.unshift({ kind: 'image', label: `${CI.symbol} ${CI.interval}`, dataUrl: C.snapshot(), chart: true }); } catch (e) { log('snapshot: ' + e.message); } }
