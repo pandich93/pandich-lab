@@ -15,6 +15,8 @@ import { baseline as fwBaseline, compare as fwCompare, summarizeForward, RULES a
 import { normConfig as deskNormConfig, stats as deskStats, dayKey as deskDayKey, equityOf as deskEquityOf, pnlOf as deskPnlOf, commOf as deskCommOf, dailyHalt as deskDailyHalt, EXIT_RU as DESK_EXIT_RU, quoteExit as deskQuoteExit, barExit as deskBarExit, stubBar as deskStubBar, stubActions as deskStubActions, missedEntries as deskMissed, exitsSince as deskExitsSince, strategyBracket as deskStrategyBracket, atrLast as deskAtrLast, resolveBracket as deskResolveBracket, analystScore as deskAnalystScore, currenciesOf as deskCurrenciesOf, calendarBlock as deskCalendarBlock, nextEvents as deskNextEvents, assetKey as deskAssetKey, moodBlock as deskMoodBlock, riskCheck as deskRiskCheck, sizePosition as deskSize, unitSpec as deskUnitSpec, parseCalendar as deskParseCalendar, parseRss as deskParseRss, moodPrompt as deskMoodPrompt, parseMood as deskParseMood } from './desk.mjs';
 import { makeRepaintTracker, lintRepaint, summarizeRepaint, compareWarmup } from './repaint.mjs';
 import { archiveInstrument, archiveBars, archiveRange } from './history.mjs';
+import { createMobile } from './mobile.mjs';
+import { createTgBot } from './tgbot.mjs';
 import { DEV_SHARE, HOLD_MAX, PER_TURN, CRITERIA, PRESETS, GRID_MAX, normCriteria, holdCriteria, splitBars, evaluate, gates, closeness, firstFail, brief, familyOf, guardFails, gridCells, regimeIndex, byRegime } from './search.mjs';
 import { createRequire } from 'node:module';
 const PCore = createRequire(import.meta.url)('./public/profile-core.js'); // Market Profile (shared with the chart)
@@ -699,10 +701,10 @@ const maskKey = k => k ? `${k.slice(0, 7)}…${k.slice(-4)}` : '';
 const htmlEsc = x => String(x).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const fmtUtc = t => new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 
-async function tgCall(method, body, token = tg().token) {
+async function tgCall(method, body, token = tg().token, { timeoutMs = 12000, signal } = {}) {
   if (!token) throw new Error('Telegram: токен бота не задан');
   let r;
-  try { r = await fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(12000) }); }
+  try { r = await fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) }); }
   catch (e) { throw new Error(`Telegram недоступен: ${e.cause?.code || e.message}`); }
   const j = await r.json().catch(() => ({}));
   if (!j.ok) throw new Error(`Telegram: ${j.description || r.status}`);
@@ -715,8 +717,20 @@ async function tgSend(text) {
 async function tgFindChat(token) { // the chat of the last message someone sent to the bot
   const ups = await tgCall('getUpdates', { limit: 50, timeout: 0 }, token);
   for (let i = ups.length - 1; i >= 0; i--) { const m = ups[i].message || ups[i].channel_post || ups[i].my_chat_member; if (m && m.chat) return { id: m.chat.id, title: m.chat.title || [m.chat.first_name, m.chat.last_name].filter(Boolean).join(' ') || m.chat.username || String(m.chat.id) }; }
-  return null;
+  return TGBOT.state.lastChat && TGBOT.state.lastChat.token === token ? { id: TGBOT.state.lastChat.id, title: TGBOT.state.lastChat.title } : null; // already read by the command polling
 }
+
+// ── what the owner's /status shows, and the polling that answers it
+function tgStatusText() {
+  const up = Math.max(0, Math.round(process.uptime() / 60)), h = Math.floor(up / 60);
+  const on = W.list.filter(w => w.enabled).length, al = AL.list.filter(a => a.enabled).length;
+  const fw = [...FW.tests.values()].filter(t => t.state === 'running').length, dk = [...DK.desks.values()].filter(d => d.state === 'running').length;
+  const last = W.events.filter(e => !e.test).at(-1);
+  return ['🐼 <b>Pandich Lab работает</b>', `Без перезапуска: ${h ? `${h} ч ` : ''}${up % 60} мин`,
+    `MT5: ${MT5.ready ? 'подключён' : 'не подключён'}`, `Сигналы Watch: ${on} из ${W.list.length} включены`, `Алерты цены: ${al}`, `Форвард-тесты: ${fw}`, `Дески: ${dk}`,
+    last ? `Последний сигнал: ${htmlEsc(last.name)}, ${htmlEsc(last.symbol)}, ${fmtUtc(last.t / 1000)}` : 'Сигналов ещё не было'].join('\n');
+}
+const TGBOT = createTgBot({ get: tg, call: tgCall, status: tgStatusText });
 
 function watchPublic(w) { const { code, ...rest } = w; return { ...rest, codeLines: String(code || '').split('\n').length }; }
 function closedBarIndex(bars, interval) {
@@ -2532,7 +2546,7 @@ function jrRecorder(b) {
     const t = Date.now();
     if (ev.type === 'text') j.events.push({ t, k: 'ai', text: String(ev.text).slice(0, 20000) });
     else if (ev.type === 'run') j.events.push({ t, k: 'run', ok: !!ev.ok, summary: String(ev.summary || '').slice(0, 3000) });
-    else if (ev.type === 'script') j.events.push({ t, k: 'script', name: ev.name || '' });
+    else if (ev.type === 'script') j.events.push({ t, k: 'script', name: ev.name || '', file: ev.file || '' });
     else if (ev.type === 'chart') j.events.push({ t, k: 'chart', symbol: ev.symbol, interval: ev.interval });
     else if (ev.type === 'error') j.events.push({ t, k: 'error', text: String(ev.text || '').slice(0, 2000) });
     else if (ev.type === 'repaint' && ev.report) j.events.push({ t, k: 'repaint', title: ev.report.title || '', verdict: ev.report.verdict });
@@ -3244,6 +3258,7 @@ async function health({ force = false } = {}) {
   else if (t.token) Object.assign(tgi, { state: 'warn', summary: `Бот @${t.bot || '?'} подключён, чат не выбран`, hint: 'Напишите боту любое сообщение в Telegram и нажмите «Найти чат» в панели Watch.' });
   else Object.assign(tgi, { state: 'off', summary: 'Не настроен (необязательно)', hint: 'Нужен только чтобы получать сигналы Watch на телефон.' });
   const on = W.list.filter(w => w.enabled !== false).length;
+  if (t.token && t.chatId) tgi.details.push(['Команды бота', TGBOT.state.error ? `не работают: ${TGBOT.state.error}` : TGBOT.state.running ? '/status, отвечает только вам' : 'запускаются…']);
   tgi.details.push(['Watch', W.list.length ? `${on} из ${W.list.length} активны` : 'нет наблюдений']);
   items.push(tgi);
   // YouTube videos for Panda (optional tool)
@@ -3568,6 +3583,7 @@ const STATIC = {
   '/vendor/lwc.js': ['node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js', 'text/javascript; charset=utf-8'],
 };
 
+const CHAT_BUSY = new Map(); // chat id → Panda turns running now (a phone that lost the connection waits for the end of its turn)
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
@@ -3618,6 +3634,14 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/python/install') return sendJSON(res, 200, { ...(await installPython()), health: await health() });
       if (url.pathname === '/api/ytdlp/install') return sendJSON(res, 200, { ...(await installYtdlp()), health: await health() });
       await mt5Reconnect(); return sendJSON(res, 200, { health: await health() });
+    }
+    if (url.pathname.startsWith('/api/mobile/')) { // phone access: managed only from this PC
+      if (!localOrigin(req) || !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(req.headers.host || '')) return sendJSON(res, 403, { error: 'forbidden origin' });
+      if (req.method === 'GET' && url.pathname === '/api/mobile/state') return sendJSON(res, 200, MOBILE.state());
+      if (req.method !== 'POST') return sendJSON(res, 404, { error: 'not found' });
+      const b = await readBody(req);
+      try { const r = await MOBILE.admin(url.pathname.slice(12), b); return r ? sendJSON(res, 200, r) : sendJSON(res, 404, { error: 'not found' }); }
+      catch (e) { return sendJSON(res, 400, { error: e.message }); }
     }
     if (req.method === 'GET' && url.pathname === '/api/klines') {
       const symbol = (url.searchParams.get('symbol') || 'BTCUSDT').toUpperCase();
@@ -3962,7 +3986,7 @@ const server = http.createServer(async (req, res) => {
         const me = await tgCall('getMe', {}, token);
         const t = { ...tg(), token, bot: me.username };
         if (b.chatId) { t.chatId = b.chatId; t.chatTitle = String(b.chatId); }
-        else if (b.findChat || !t.chatId) { const c = await tgFindChat(token); if (c) { t.chatId = c.id; t.chatTitle = c.title; } }
+        else if (b.findChat || !t.chatId) { TGBOT.pause(); let c; try { c = await tgFindChat(token); } finally { TGBOT.resume(); } if (c) { t.chatId = c.id; t.chatTitle = c.title; } }
         W.settings.telegram = t; saveSettings();
         return sendJSON(res, 200, { ok: true, bot: me.username, chatId: t.chatId || null, chatTitle: t.chatTitle || '' });
       } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
@@ -3988,11 +4012,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/chat') {
       const b = await readBody(req);
       res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-cache' });
-      const rec = jrRecorder(b);
+      const rec = jrRecorder(b), turn = String(b.sessionId || 'default');
+      CHAT_BUSY.set(turn, (CHAT_BUSY.get(turn) || 0) + 1);
       const emit = ev => { res.write(JSON.stringify(ev) + '\n'); try { rec(ev); } catch { /* journal is best-effort */ } };
       try { await agentTurn(b, emit); AG.lastOk = Date.now(); emit({ type: 'done' }); }
       catch (e) { const m = e && e.message ? e.message : String(e); AG.lastErr = m; AG.lastErrAt = Date.now(); emit({ type: 'error', text: m, diag: true }); }
       if (rec.finish) rec.finish();
+      if (CHAT_BUSY.get(turn) > 1) CHAT_BUSY.set(turn, CHAT_BUSY.get(turn) - 1); else CHAT_BUSY.delete(turn);
       return res.end();
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/restart') {
@@ -4482,6 +4508,13 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// ── phone access from the home network (off until enabled in Settings)
+const MOBILE = createMobile({
+  root: __dirname, file: path.join(DATA_DIR, 'mobile.json'), main: server, port: Number(process.env.QL_MOBILE_PORT || 3790),
+  signals: () => ({ watches: W.list.map(watchPublic), events: W.events.filter(e => !e.test).slice(-60).reverse(), alerts: AL.list, telegram: !!(tg().token && tg().chatId), now: Date.now() }),
+  chat: id => ({ running: CHAT_BUSY.has(id), journal: jrLoad(id) || null }),
+});
+
 // ── self-update: run_server.bat restarts node on any non-zero exit code.
 // When server.mjs / mt5bridge.py change on disk, check syntax and restart with exit code 99.
 const STARTED_AT = new Date().toISOString();
@@ -4526,6 +4559,7 @@ server.on('error', async e => {
 });
 server.listen(CFG.port, '127.0.0.1', () => {
   writeSkill(CFG.port);
+  MOBILE.start();
   console.log(`Pandich Lab → http://localhost:${CFG.port}  (AI: ${CFG.backend === 'api' ? 'Anthropic API key' : 'Claude Code / подписка'}, model: ${CFG.defaultModel}, data: ${CFG.mock ? 'MOCK' : 'Binance + MT5'})`);
   startMT5();
 });

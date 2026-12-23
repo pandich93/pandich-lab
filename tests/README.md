@@ -49,3 +49,7 @@ MOCK data: a paper forward starts (backtest trades already sorted into post-mort
 
 ## App shell — `python3 tests/shell/ui.py`
 Section rail, Panda on the right (resize from its left edge), timeframe shortcuts, «Спросить Panda», status bar, light/dark theme (chart repaint, reload), GitHub star link and its one-time ask. 19 checks.
+
+## Phone access — `node tests/mobile/run.mjs`, `python3 tests/mobile/ui.py`
+- `run.mjs`: off by default; the PC-only switch; same-subnet, Host and Origin checks; one-time code (5 tries, one use); the short list of routes; the token stored as a hash; a restart; revoking cuts live streams; Telegram `/status` on a stand-in API (owner only, private chat, fresh messages, pause for «Найти чат»).
+- `ui.py`: 390 px, touch — code on the PC, sign-in, timeframes, symbols, indicators, a Panda turn with a real `run` (`fake-claude.sh`), a connection lost mid-turn, alerts, «ПК не в сети» and back, no horizontal scroll, button sizes, English without Russian leftovers, the offline shell on a secure address. Chrome, not Safari.

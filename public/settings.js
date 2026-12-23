@@ -51,6 +51,7 @@
   async function refresh(force) {
     try { ST.health = await req(`/api/health${force ? '?force=1' : ''}`); }
     catch (e) { ST.health = { error: e.message }; }
+    if (!modal.classList.contains('hidden')) await loadMobile();
     paintDot(); if (!modal.classList.contains('hidden')) render();
   }
   function paintDot() {
@@ -161,6 +162,34 @@
       ${n ? `<div class="st-note ${n.ok ? 'ok' : 'bad'}">${esc(n.text)}</div>` : ''}${acts}</div>`;
   }
 
+  // ── phone access: off by default, sign-in by a one-time code (server: mobile.mjs)
+  async function loadMobile() { try { ST.mob = await req('/api/mobile/state'); } catch (e) { ST.mob = { error: e.message, urls: [], devices: [] }; } }
+  function mobileCard() {
+    const m = ST.mob; if (!m) return '';
+    const main = m.urls.find(u => !u.virtual) || m.urls[0], rest = m.urls.filter(u => u !== main), state = !m.enabled ? 'off' : m.listening ? 'ok' : 'err';
+    const left = m.code ? Math.max(1, Math.ceil((m.code.exp - Date.now()) / 60000)) : 0, day = t => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    return `<div class="st-card st-mob" data-s="${state}">
+      <div class="st-row"><i class="st-dot" data-s="${state}"></i><b>iPhone</b><span class="st-badge" data-s="${state}">${STATE_TXT[state]}</span></div>
+      <div class="st-sum">${m.enabled ? (m.error ? esc(m.error) : main ? 'Откройте на телефоне в Safari:' : 'ПК не подключён к локальной сети') : 'График, Panda и сигналы на телефоне в домашней сети. Вход по коду.'}</div>
+      ${m.enabled && m.listening && main ? `<div class="st-cmd"><code>${esc(main.url)}</code><button class="st-mini" data-copy="${esc(main.url)}">Копировать</button></div>
+        ${rest.length ? `<div class="st-keyhint muted">Если не открывается: ${rest.map(u => esc(u.url)).join(', ')}</div>` : ''}
+        <div class="st-hint">Телефон не видит ПК? Один раз запустите mobile\\setup-windows.ps1 от имени администратора: он откроет порт только для домашней сети.</div>` : ''}
+      ${m.code ? `<div class="st-code">${m.code.value.slice(0, 3)} ${m.code.value.slice(3)}</div><div class="st-keyhint muted">Код для одного телефона, действует ещё ${left} мин.</div>` : ''}
+      ${m.devices.length ? `<div class="st-kv">${m.devices.map(d => `<span>${esc(d.name)}</span><span>был в сети ${esc(day(d.seen))} <button class="st-mini" data-revoke="${esc(d.id)}">Отключить</button></span>`).join('')}</div>` : ''}
+      ${ST.notes.mobile ? `<div class="st-note bad">${esc(ST.notes.mobile)}</div>` : ''}
+      <div class="st-acts">${m.enabled ? `<button class="st-btn pri" data-mob="code">${m.code ? 'Новый код' : 'Показать код'}</button><button class="st-btn" data-mob="disable">Выключить доступ</button>` : '<button class="st-btn pri" data-mob="enable">Включить доступ с iPhone</button>'}</div>
+    </div>`;
+  }
+  async function mobileDo(act, body) {
+    ST.notes.mobile = null;
+    try { ST.mob = await req(`/api/mobile/${act}`, body || {}); } catch (e) { ST.notes.mobile = e.message; }
+    render();
+  }
+  setInterval(async () => { // the code disappears here as soon as the phone has used it
+    if (modal.classList.contains('hidden') || !ST.mob || !ST.mob.code) return;
+    const was = JSON.stringify(ST.mob); await loadMobile(); if (JSON.stringify(ST.mob) !== was) render();
+  }, 2000);
+
   function updText(u) {
     return { off: `выключены — ${u.reason}`, idle: 'проверка при открытии приложения и каждый час', checking: 'проверяю…', none: `последняя версия${u.checkedAt ? ' · проверено ' + new Date(u.checkedAt).toLocaleTimeString() : ''}`,
       downloading: `скачиваю ${u.version}… ${u.percent}%`, ready: `версия ${u.version} скачана и готова к установке`, manual: `доступна ${u.version} — обновите вручную`, error: `ошибка проверки: ${u.error}` }[u.state] || u.state;
@@ -184,13 +213,15 @@
     const probs = h.items.filter(i => i.state === 'err' || i.state === 'warn');
     const banner = !probs.length ? '<div class="st-banner" data-s="ok">✓ Всё подключено и работает</div>'
       : `<div class="st-banner" data-s="${h.overall}">${probs.length === 1 ? 'Одна проблема' : `Проблем: ${probs.length}`} — ниже написано, что сделать.</div>`;
-    body.innerHTML = banner + `<div class="st-grid">${h.items.map(card).join('')}</div>` + appCard() + `<div class="st-when muted">Проверено ${new Date(h.t).toLocaleTimeString()}</div>`;
+    body.innerHTML = banner + `<div class="st-grid">${h.items.map(card).join('')}${mobileCard()}</div>` + appCard() + `<div class="st-when muted">Проверено ${new Date(h.t).toLocaleTimeString()}</div>`;
     bind();
   }
   function bind() {
     const body = $('stBody');
     body.querySelectorAll('[data-act]').forEach(b => { b.onclick = () => doAction(b.dataset.act, b.dataset.item); });
     body.querySelectorAll('[data-copy]').forEach(b => { b.onclick = async () => { await copyText(b.dataset.copy); b.textContent = 'Скопировано'; setTimeout(() => { b.textContent = 'Копировать'; }, 1500); }; });
+    body.querySelectorAll('[data-mob]').forEach(b => { b.onclick = () => mobileDo(b.dataset.mob); });
+    body.querySelectorAll('[data-revoke]').forEach(b => { b.onclick = () => { if (!window.QLArm || window.QLArm(b, 'Точно отключить?')) mobileDo('revoke', { id: b.dataset.revoke }); }; });
     body.querySelectorAll('[data-d]').forEach(b => { b.onclick = () => desk(b.dataset.d, b); });
     body.querySelectorAll('[data-w]').forEach(b => { b.onclick = async () => { b.disabled = true; b.textContent = 'Перезапускаю…'; try { await req('/api/admin/restart', {}); } catch { /* connection drops */ } setTimeout(() => location.reload(), 3500); }; });
     body.querySelectorAll('[data-upd]').forEach(b => { b.onclick = () => { b.disabled = true; b.textContent = 'Перезапускаю…'; D.installUpdate(); }; });
