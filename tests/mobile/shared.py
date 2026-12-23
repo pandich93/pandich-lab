@@ -71,6 +71,9 @@ async def main():
         await pg.click('.dtools .dgrp:nth-of-type(2) .dmore'); await pg.click('.dfly [data-id="trend"]'); await touch('touchStart', [{'x': fx, 'y': fy + 40}])
         for i in range(1, 6): await touch('touchMove', [{'x': fx + i * 25, 'y': fy + 40 + i * 8}])
         await touch('touchEnd', []); tr = f"{LIST}.filter(d => d.type === 'trend').length === 2"; check('a trend line by one stroke is on the PC', await until(pc, tr))
+        # the toolbar of the selected line, with a finger (a mouse click does not catch taps that fall through to the chart; the pause: a tap right after a stroke is not a click)
+        sel = "window.QLDraw.selectedId()"; tid = await pg.evaluate(sel); await pg.wait_for_timeout(500); await pg.locator('.dp-lock').tap(); check('a tap on the toolbar keeps the line selected', bool(tid) and await until(pg, f"{sel} === '{tid}' && {LIST}.find(d => d.id === '{tid}').locked"))
+        await pg.locator('.dp-del').tap(); gone = f"!{LIST}.some(d => d.id === '{tid}')"; check('the bin in the toolbar deletes the line on both', await until(pg, gone, 3) and await until(pc, gone, 3))
         # at the same time on both
         await asyncio.gather(pc.evaluate("window.QLDraw.add('vline', [{ t: window.QLApp.S.bars.at(-20).time, p: 1 }], {})"), pg.evaluate("window.QLDraw.add('vline', [{ t: window.QLApp.S.bars.at(-30).time, p: 1 }], {})"))
         two = f"{LIST}.filter(d => d.type === 'vline').length === 2"; check('edits made at once on both devices are merged', await until(pc, two) and await until(pg, two))
