@@ -49,6 +49,20 @@ Give the Desk a strategy and a list of markets. Eight panda agents run every sig
 |---|---|
 | ![Setups](docs/img/setups_en.jpg) | ![Light theme](docs/img/light_en.jpg) |
 
+### 📱 The same chart on your iPhone
+
+Pandich Lab opens on the phone in your home network and works on the same chart as the PC: draw a line on the phone and it is on the PC, and the other way round. Your PC does all the work; there is no cloud or hosting in between.
+
+![Pandich Lab on the iPhone: Fibonacci levels and an indicator on the chart, the indicator's menu, its settings, the Pine editor](docs/img/phone_en.jpg)
+
+- **Chart:** all the drawing tools of the PC, every timeframe and chart type. A long press puts an alert or a line at a price.
+- **Indicators:** settings change the chart at once; show, hide, check or remove from the indicator's name.
+- **Pine editor:** highlighting, function suggestions, a jump to the error, saving to the PC.
+- **Panda:** the full chat, with a chart snapshot or a photo; validation reports open whole.
+- **Signals** of Watch and price alerts. Away from home they come to Telegram, and the bot answers `/status`.
+
+**To turn it on:** Settings → iPhone → Turn on iPhone access, open the address in Safari, add it to the Home Screen and enter the one-time code. It is off by default; the PC must be on. The Desk, auto-search, Replay and multi-chart stay on the PC. [Step-by-step guide](mobile/README.md).
+
 ## Why not just ask a chatbot for Pine code?
 
 | | A chatbot | Pandich Lab |
@@ -159,7 +173,7 @@ From source (Linux, or if I prefer not to use the installer)
 - **Bar Replay:** scripts re-run on revealed bars only, so they can't see the future. Paper trading with SL/TP and a results card: profit factor, drawdown, equity curve, CSV.
 - **Watchlist & alerts:** quotes and price alerts on a level cross (a line on the chart, a notification and Telegram).
 - **Watch mode:** the server evaluates `alert()` and `alertcondition()` on every closed bar and notifies Telegram or the browser, even with the tab closed.
-- **On your iPhone:** the chart, Panda and signals in your home network, with the same drawing tools; drawings and indicators are shared with the PC. Off by default, sign-in by a one-time code. The Telegram bot answers `/status`. [How to set it up](mobile/README.md).
+- **On your iPhone:** the chart, Panda and signals in your home network, with the same drawing tools, indicator settings and a Pine editor; drawings, indicators and the watchlist are shared with the PC. Off by default, sign-in by a one-time code. The Telegram bot answers `/status`. [How to set it up](mobile/README.md).
 - **History:** every Panda chat and validation report is saved — search, continue a chat, export to Markdown.
 - **Library:** 24 built-in indicators and strategies, indicator templates, saved screen layouts.
 - **Data:** crypto from Binance via its public data mirror; optionally your own MetaTrader 5 account (Windows only).

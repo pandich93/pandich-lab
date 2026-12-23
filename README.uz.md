@@ -37,6 +37,10 @@ Pandich Lab — kompyuteringizda ishlaydigan dastur: chapda bo'limlar paneli, ma
 
 ![Desk: hisob raqamlari, sakkiz agent va piksel ofis](docs/img/desk_uz.jpg)
 
+- **iPhone'da o'sha grafik.** Pandich Lab telefonda uy tarmog'ida ochiladi va kompyuterdagi grafik bilan ishlaydi: telefonda chizilgan chiziq darhol kompyuterda ko'rinadi va aksincha. Barcha chizish asboblari, indikator sozlamalari, Pine-muharrir, Panda chati va signallar bor. Hamma hisobni kompyuteringiz bajaradi, u yoqilgan bo'lishi kerak; bulut yoki xosting yo'q. Desk, avto-qidiruv, Replay va multi-grafik faqat kompyuterda.
+
+![iPhone'dagi Pandich Lab: grafikda Fibonachchi darajalari va indikator, indikator menyusi, sozlamalari, Pine-muharrir](docs/img/phone_uz.jpg)
+
 - **Backtestdan tashqari tekshiruvlar:** muallif misollari bilan solishtirish, boshqa simvol va taymfreymlarda ko'chiriluvchanlik, qayta chizish (repaint) tekshiruvi, qog'ozda forward-test.
 
 Imkoniyatlar:
@@ -46,7 +50,7 @@ Imkoniyatlar:
 - **Pine-muharrir:** kod yozish, xatolar, loglar, strategiya testeri, versiyalar tarixi.
 - **Replay:** tarixni sham-shamlab qayta o'ynatish va qog'ozda savdo qilish.
 - **Ro'yxat va alertlar, Watch:** narx alertlari va signallar Telegram'ga, oyna yopiq bo'lsa ham.
-- **iPhone'da:** uy tarmog'ida grafik, Panda va signallar, xuddi shu chizish asboblari bilan; chizmalar va indikatorlar kompyuter bilan umumiy. Boshidan o'chirilgan, kirish bir martalik kod bilan. [Qanday sozlash](mobile/README.uz.md).
+- **iPhone'da:** uy tarmog'ida grafik, Panda va signallar, xuddi shu chizish asboblari, indikator sozlamalari va Pine-muharrir bilan; chizmalar, indikatorlar va ro'yxat kompyuter bilan umumiy. Boshidan o'chirilgan, kirish bir martalik kod bilan. [Qanday sozlash](mobile/README.uz.md).
 - **Tarix:** Panda bilan barcha chatlar va tekshiruv hisobotlari saqlanadi.
 - **Kutubxona:** 24 ta tayyor indikator va strategiya, shablonlar, ekran maketlari.
 - **Ma'lumotlar:** Binance (kripto) va, xohlasangiz, o'z MetaTrader 5 hisobingiz (faqat Windows).
