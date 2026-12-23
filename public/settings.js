@@ -173,7 +173,8 @@
       <div class="st-sum">${m.enabled ? (m.error ? esc(m.error) : main ? 'Откройте на телефоне в Safari:' : 'ПК не подключён к локальной сети') : 'График, Panda и сигналы на телефоне в домашней сети. Вход по коду.'}</div>
       ${m.enabled && m.listening && main ? `<div class="st-cmd"><code>${esc(main.url)}</code><button class="st-mini" data-copy="${esc(main.url)}">Копировать</button></div>
         ${rest.length ? `<div class="st-keyhint muted">Если не открывается: ${rest.map(u => esc(u.url)).join(', ')}</div>` : ''}
-        <div class="st-hint">Телефон не видит ПК? Один раз запустите mobile\\setup-windows.ps1 от имени администратора: он откроет порт только для домашней сети.</div>` : ''}
+        ${m.setup ? `<div class="st-hint">Телефон не видит ПК? Один раз выполните эту команду в PowerShell от имени администратора: она откроет порт только для домашней сети.</div>
+        <div class="st-cmd"><code>${esc(m.setup)}</code><button class="st-mini" data-copy="${esc(m.setup)}">Копировать</button></div>` : ''}` : ''}
       ${m.code ? `<div class="st-code">${m.code.value.slice(0, 3)} ${m.code.value.slice(3)}</div><div class="st-keyhint muted">Код для одного телефона, действует ещё ${left} мин.</div>` : ''}
       ${m.devices.length ? `<div class="st-kv">${m.devices.map(d => `<span>${esc(d.name)}</span><span>был в сети ${esc(day(d.seen))} <button class="st-mini" data-revoke="${esc(d.id)}">Отключить</button></span>`).join('')}</div>` : ''}
       ${ST.notes.mobile ? `<div class="st-note bad">${esc(ST.notes.mobile)}</div>` : ''}

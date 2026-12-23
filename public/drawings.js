@@ -592,6 +592,7 @@ new ResizeObserver(requestDraw).observe(wrap);
 ['wheel', 'mouseup'].forEach(ev => wrap.addEventListener(ev, requestDraw, { passive: true }));
 
 // ───────── hit testing ─────────
+const TOUCH = matchMedia('(pointer: coarse)').matches; // a finger needs a wider target
 function distSeg(px, py, [x1, y1, x2, y2]) {
   const dx = x2 - x1, dy = y2 - y1, L = dx * dx + dy * dy;
   let t = L ? ((px - x1) * dx + (py - y1) * dy) / L : 0; t = Math.max(0, Math.min(1, t));
@@ -603,13 +604,13 @@ function hitTest(x, y) {
   // anchors of the selected drawing first
   if (D.selected && !D.selected.locked && !D.lockAll) {
     const P = anchorPts(D.selected).map(toPx);
-    for (let i = 0; i < P.length; i++) if (P[i] && Math.hypot(P[i].x - x, P[i].y - y) <= 7) return { d: D.selected, anchor: i };
+    for (let i = 0; i < P.length; i++) if (P[i] && Math.hypot(P[i].x - x, P[i].y - y) <= (TOUCH ? 20 : 7)) return { d: D.selected, anchor: i };
   }
   for (let k = D.items.length - 1; k >= 0; k--) {
     const d = D.items[k]; if (d.hidden || !visibleOnTf(d)) continue;
     const P = d.pts.map(toPx); if (P.some(q => q === null)) continue;
     const g = new G(null, w, h); render(d, P, g, false);
-    if (g.segs.some(s => distSeg(x, y, s) <= 5)) return { d, anchor: -1 };
+    if (g.segs.some(s => distSeg(x, y, s) <= (TOUCH ? 14 : 5))) return { d, anchor: -1 };
     for (const a of g.areas) {
       if (a.box && x >= a.box[0] && x <= a.box[2] && y >= a.box[1] && y <= a.box[3]) return { d, anchor: -1 };
       if (a.poly && inPoly(x, y, a.poly)) return { d, anchor: -1 };
@@ -634,6 +635,7 @@ window.addEventListener('storage', e => {
   if (e.key !== D.key || D.creating || D.drag) return;
   try { D.items = JSON.parse(e.newValue || '[]') || []; } catch { return; }
   if (D.selected) D.selected = D.items.find(x => x.id === D.selected.id) || null;
+  if (!e.isTrusted) { D.undo = []; D.redo = []; } // came from the other device: an old undo step would erase it
   renderProps(); requestDraw(); window.dispatchEvent(new CustomEvent('ql:drawings'));
 });
 function loadForSymbol() {
@@ -663,7 +665,7 @@ const TEXT_FIRST = new Set(['text', 'callout']);
 let stayInMode = false;
 
 function onDown(e) {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || e.isPrimary === false) return;
   if ((e.target.closest && e.target.closest('.rp-ui')) || wrap.classList.contains('rp-picking')) return; // replay bar / start picker
   const xy = localXY(e); if (!inPane(xy)) return;
   if (D.tool) {
@@ -682,6 +684,8 @@ function onDown(e) {
     requestDraw(); return;
   }
   const hit = hitTest(xy.x, xy.y);
+  // a finger moves the chart: a tap selects a drawing, and only a selected one can be dragged
+  if (e.pointerType === 'touch' && !(hit && hit.d === D.selected)) { D.tap = { xy, d: hit ? hit.d : null }; return; }
   if (hit) {
     e.preventDefault(); e.stopPropagation();
     D.selected = hit.d; renderProps();
@@ -716,7 +720,7 @@ function onMove(e) {
     }
     requestDraw(); return;
   }
-  if (!D.tool && inPane(xy)) {
+  if (!D.tool && !TOUCH && inPane(xy)) {
     const hit = hitTest(xy.x, xy.y);
     const nh = hit ? hit.d : null;
     wrap.classList.toggle('dl-move', !!hit && hit.anchor < 0); wrap.classList.toggle('dl-point', !!hit && hit.anchor >= 0);
@@ -724,6 +728,7 @@ function onMove(e) {
   }
 }
 function onUp(e) {
+  if (D.tap) { const { xy, d } = D.tap, q = localXY(e); D.tap = null; if (Math.hypot(q.x - xy.x, q.y - xy.y) < 8 && d !== D.selected) { D.selected = d; renderProps(); requestDraw(); } return; }
   if (D.mode === 'brushing' && D.creating) {
     if (D.creating.pts.length >= 2) finishCreate(); else { D.creating = null; D.mode = 'idle'; }
     return;
@@ -742,6 +747,7 @@ function onUp(e) {
 wrap.addEventListener('pointerdown', onDown, true);
 window.addEventListener('pointermove', onMove, true);
 window.addEventListener('pointerup', onUp, true);
+window.addEventListener('pointercancel', e => { D.tap = null; if (D.mode === 'dragging') onUp(e); });
 wrap.addEventListener('dblclick', e => {
   if (!D.selected || D.tool) return;
   e.stopPropagation();
@@ -841,7 +847,7 @@ function toggleFly(groupId, anchorEl) {
     fly.querySelector('.dfly-foot').textContent = `${count} инструментов`;
     list.querySelectorAll('.dfly-i').forEach(b => b.onclick = () => { target().setTool(b.dataset.id); hideFly(); setTimeout(renderBar, 0); });
   };
-  input.oninput = fill; fill(); fly.classList.remove('hidden'); input.focus();
+  input.oninput = fill; fill(); fly.classList.remove('hidden'); if (!TOUCH) input.focus();
 }
 document.addEventListener('pointerdown', e => { if (!fly.classList.contains('hidden') && !fly.contains(e.target) && !bar.contains(e.target)) hideFly(); });
 
@@ -1187,6 +1193,7 @@ window.QLDraw = {
   tools: () => TOOLS.map(({ id, name, group, n }) => ({ id, name, group, points: n })),
   calc: id => { const d = D.items.find(x => x.id === id); if (!d) return null; if (d.type === 'avwap') return avwapCompute(d.pts[0].t, d.style); if (d.type === 'vp_range' || d.type === 'vp_anchor') { const B = bars(), a = d.pts[0].t, b = d.type === 'vp_anchor' ? B[B.length - 1].time : d.pts[1].t; const r = vpCompute(Math.min(a, b), Math.max(a, b), d.style); return r && { ...r, up: [...r.up], dn: [...r.dn] }; } return null; },
   redraw: requestDraw,
+  busy: () => !!(D.creating || D.drag),
   openSettings: id => openSettings(D.items.find(x => x.id === id)),
   resetView,
   ui: UI,

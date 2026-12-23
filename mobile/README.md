@@ -1,52 +1,55 @@
-# Pandich Lab на iPhone
+# Pandich Lab on the iPhone
 
-Телефон показывает график, чат с Panda и сигналы. Всё считает ПК, поэтому он должен быть включён, а Pandich Lab запущен. Приложение открывается **только в домашней сети**. Сигналы и `/status` работают в Telegram из любой сети.
+**English** · [Русский](README.ru.md) · [O'zbekcha](README.uz.md)
 
-## Настройка на ПК (один раз)
+The phone shows the chart, the Panda chat and the signals. The chart is shared with the PC: drawings, indicators with their settings and the watchlist are on both devices and can be changed from either. The PC does all the work, so it must be on with Pandich Lab running. The app opens **in your home network only**. Signals and `/status` work in Telegram from anywhere.
 
-1. Откройте Pandich Lab → «Настройки» → карточка **iPhone** → «Включить доступ с iPhone». Если Windows спросит про доступ к сети, отметьте **только частные сети** и нажмите «Разрешить».
-2. Откройте PowerShell **от имени администратора** в папке Pandich Lab и выполните:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\mobile\setup-windows.ps1 -NoSleep
-   ```
-   Скрипт откроет порт 3790 только для частной сети и только для устройств из неё. `-NoSleep` отключает сон при питании от сети, экран по-прежнему гаснет. Без этого ключа настройки сна не меняются.
-3. Закрепите за ПК постоянный адрес: в настройках роутера найдите резервирование адресов (DHCP reservation) и привяжите к ПК его текущий адрес. Иначе после перезагрузки роутера адрес может смениться, и иконка перестанет открываться.
+## On the PC (once)
 
-У ноутбука сон при закрытой крышке настраивается отдельно: Панель управления → Электропитание → «Действие при закрытии крышки».
+1. Open Pandich Lab → Settings → the **iPhone** card → "Turn on iPhone access". If Windows asks about network access, tick **private networks only** and press Allow.
+2. **Windows.** If the phone cannot open the address, the iPhone card has a ready command. Copy it, open PowerShell **as administrator**, paste and run. It opens port 3790 for the private network only, and only for devices in it.
+   To keep the PC awake while plugged in, add ` -NoSleep` to the command (the screen still turns off). To remove the rule, add ` -Remove`.
+   **macOS.** If the system asks about incoming connections, press Allow. Turn sleep off in System Settings → Energy (or Battery → Options).
+3. Give the PC a permanent address: find DHCP reservation in the router settings and bind the PC to its current address. Otherwise the address may change after a router restart and the icon will stop opening.
 
-## Настройка на iPhone
+## On the iPhone
 
-1. Подключитесь к тому же Wi-Fi, что и ПК. Гостевая сеть обычно не подходит: она изолирует устройства.
-2. Откройте в Safari адрес из карточки iPhone, например `http://192.168.1.5:3790`.
-3. «Поделиться» → «На экран „Домой“» → «Добавить». Код в Safari пока не вводите: у иконки может быть отдельный вход.
-4. Откройте Pandich Lab с иконки. На ПК нажмите «Показать код» и введите 6 цифр. Код одноразовый, живёт 10 минут и сгорает после 5 ошибок. Вход помнится 180 дней с последнего использования.
+1. Join the same Wi-Fi as the PC. A guest network usually does not work: it isolates devices.
+2. Open the address from the iPhone card in Safari, for example `http://192.168.1.5:3790`.
+3. Share → Add to Home Screen → Add. Do not enter the code in Safari yet: the icon may keep its own sign-in.
+4. Open Pandich Lab from the icon. On the PC press "Show code" and enter the 6 digits. The code works once, lives 10 minutes and is cancelled after 5 mistakes. The sign-in lasts 180 days from the last use.
 
-Потеряли телефон: «Настройки» → iPhone → «Отключить» рядом с ним.
+Lost the phone? Settings → iPhone → Disconnect next to it.
+
+## The chart on the phone
+
+- **The pencil** opens the same tools as on the PC: lines, Fibonacci, Gann, patterns, shapes, positions, volume profile, VWAP. The triangle next to a tool shows its whole group.
+- Draw by tapping the points or with one stroke of the finger. Tap a drawing to select it; a selected one can be moved, changed and deleted.
+- **ƒ** adds, hides and removes indicators. Their inputs and colours are set on the PC.
+- The phone and the PC keep their own symbol and timeframe: one does not switch the other.
+- The Desk, auto-search, Replay, the Pine editor, multi-chart and chart types stay on the PC.
 
 ## Telegram
 
-1. В [@BotFather](https://t.me/BotFather) создайте бота (`/newbot`) и скопируйте токен.
-2. Напишите своему боту любое сообщение.
-3. В Pandich Lab: «Настройки» → Telegram → «Настроить», вставьте токен. Чат найдётся сам. **Проверьте, что показано ваше имя.**
+1. In [@BotFather](https://t.me/BotFather) create a bot (`/newbot`) and copy the token.
+2. Send your bot any message.
+3. In Pandich Lab: Settings → Telegram → Set up, paste the token. The chat is found by itself. **Check that it shows your name.**
 
-Бот присылает сигналы Watch и алерты цены, на `/status` отвечает только в личном чате с вами. Токен лежит в `data/settings.json` на ПК и в репозиторий не попадает. Одного бота должна опрашивать одна программа: не вставляйте один токен и в версию из папки, и в установленное приложение.
+The bot sends Watch signals and price alerts and answers `/status` only in a private chat with you. The token stays in the app's data folder on your computer. Only one program may poll a bot: do not use the same token in two copies of Pandich Lab.
 
-## Если не работает
+## If it does not work
 
-| Что видно | Что проверить |
+| What you see | What to check |
 |---|---|
-| Safari не открывает адрес | Wi-Fi тот же; сеть в Windows отмечена как частная; скрипт из шага 2 выполнен; VPN на телефоне и ПК выключен |
-| «ПК не в сети» | ПК не спит, Pandich Lab запущен. Экран исчезнет сам |
-| Ошибка Safari при открытии иконки | ПК выключен. По обычному `http` iPhone не хранит страницу, поэтому вместо «ПК не в сети» видна ошибка Safari |
-| Иконка перестала открываться | Сменился адрес ПК, см. шаг 3 |
+| Safari does not open the address | Same Wi-Fi; the network is marked Private in Windows; the command from step 2 was run; VPN is off on both devices |
+| "PC is offline" | The PC is awake and Pandich Lab is running. The screen goes away by itself |
+| A Safari error when opening the icon | The PC is off. Over plain `http` the iPhone does not keep the page, so you see Safari's error instead of ours |
+| A port error in the iPhone card | Two copies of Pandich Lab are running (installed and from a folder): keep one |
+| The icon stopped opening | The PC's address has changed, see step 3 |
 
-## Безопасность
+## Security
 
-- Основной сервер, как и раньше, слушает только `127.0.0.1`. Для телефона работает отдельный порт, по умолчанию он выключен.
-- Порт отвечает только устройствам из той же частной подсети. С телефона доступны график, чат, индикаторы и сигналы. Настройки, установка программ, деск и управление сервером закрыты.
-- Не пробрасывайте порт 3790 на роутере.
-- Соединение в домашней сети идёт без шифрования (`http`), поэтому включайте доступ только в сети, которой доверяете.
-
-## Позже: доступ вне дома
-
-Tailscale Serve даст адрес с HTTPS, доступный только вашим устройствам: `tailscale serve --bg 3790`. Код и экраны останутся теми же, вход по коду понадобится ещё раз. Проверено только локально, с настоящим Tailscale не проверялось.
+- The main server still listens on `127.0.0.1` only. The phone uses a separate port that is off by default.
+- The port answers only devices of the same private subnet. The phone can reach the chart, drawings, indicators, chat, strategy checks and signals. Settings, installers, the Desk and server control are closed.
+- Do not forward port 3790 on the router.
+- The connection inside the home network is not encrypted (`http`), so turn access on only in a network you trust.

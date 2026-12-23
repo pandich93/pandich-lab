@@ -2,6 +2,17 @@
 
 Раздел `## <версия>` попадает на страницу релиза GitHub (workflow Desktop build). Пиши человеческим языком: что изменилось для пользователя, без названий файлов и коммитов. Сначала по-русски, затем коротко по-английски.
 
+## 0.2.47
+
+- **Pandich Lab на iPhone.** График, чат с Panda и сигналы открываются на телефоне в домашней сети. Включается в «Настройки» → «iPhone», вход по одноразовому коду, на телефоне добавляется иконка на экран «Домой». Всё считает ваш компьютер: он должен быть включён, а Pandich Lab запущен. По умолчанию доступ выключен. [Как настроить](https://github.com/pandich93/pandich-lab/blob/main/mobile/README.ru.md).
+- **Один график на ПК и телефоне.** Рисунки, индикаторы с настройками и список символов общие: нарисовали линию на телефоне, она сразу на ПК, и наоборот. Уровни, которые отмечает Panda, тоже видны на обоих. Символ и таймфрейм у каждого устройства свои.
+- **Все инструменты рисования на телефоне:** Фибоначчи, линии, каналы, вилы, Ганн, паттерны, позиции, профиль объёма, VWAP. Рисовать можно касаниями или одним движением пальца.
+- **Отчёты проверок** стратегий открываются на телефоне целиком.
+- **Telegram-бот отвечает на `/status`:** что сейчас работает на ПК. Только вам и только в личном чате.
+- Что пока только на ПК: Деск, автопоиск, Replay, Pine-редактор, мульти-график. Вне дома работает только Telegram. Если ПК выключен, иконка на iPhone покажет ошибку Safari.
+
+English: Pandich Lab on your iPhone — the chart, Panda and signals in your home network (Settings → iPhone, one-time code, off by default; the PC must be on). One chart for both devices: drawings, indicators with their settings and the watchlist sync both ways, including levels marked by Panda; symbol and timeframe stay separate. All drawing tools work with a finger, full validation reports open on the phone, and the Telegram bot answers `/status` to its owner. The Desk, auto-search, Replay, the Pine editor and multi-chart stay on the PC. [Setup guide](https://github.com/pandich93/pandich-lab/blob/main/mobile/README.md).
+
 ## 0.2.46
 
 - **Деск говорит на языке интерфейса.** В английском и узбекском интерфейсе плитки команды и реплики панд в офисе больше не показываются по-русски: переведены сообщения Аналитика (режим рынка и бэктест), Казначея (стоп, тейк, объём, риск) и Исполнителя (открытие сделки).

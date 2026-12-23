@@ -46,6 +46,7 @@ Imkoniyatlar:
 - **Pine-muharrir:** kod yozish, xatolar, loglar, strategiya testeri, versiyalar tarixi.
 - **Replay:** tarixni sham-shamlab qayta o'ynatish va qog'ozda savdo qilish.
 - **Ro'yxat va alertlar, Watch:** narx alertlari va signallar Telegram'ga, oyna yopiq bo'lsa ham.
+- **iPhone'da:** uy tarmog'ida grafik, Panda va signallar, xuddi shu chizish asboblari bilan; chizmalar va indikatorlar kompyuter bilan umumiy. Boshidan o'chirilgan, kirish bir martalik kod bilan. [Qanday sozlash](mobile/README.uz.md).
 - **Tarix:** Panda bilan barcha chatlar va tekshiruv hisobotlari saqlanadi.
 - **Kutubxona:** 24 ta tayyor indikator va strategiya, shablonlar, ekran maketlari.
 - **Ma'lumotlar:** Binance (kripto) va, xohlasangiz, o'z MetaTrader 5 hisobingiz (faqat Windows).

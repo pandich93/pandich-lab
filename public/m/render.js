@@ -123,6 +123,13 @@ function clearIndicators() {
   indicatorSeries = [];
   for (let i = chart.panes().length - 1; i >= 1; i--) if (!chart.panes()[i].getSeries().length) chart.removePane(i);
 }
+// colours, widths and hidden plots chosen on the PC (the «Стиль» tab)
+function styledPlot(s, sp, i) {
+  const o = s.style && s.style[sp.title || '#' + i]; if (!o) return sp; if (o.hide) return null;
+  const r = { ...sp }; if (o.width) r.linewidth = o.width;
+  if (o.color) { r.color = o.color; r.data = sp.data.map(d => (d.c && !isClear(d.c) ? { t: d.t, v: d.v, c: o.color } : d)); }
+  return r;
+}
 function render() {
   clearIndicators();
   const markers = []; let nextPane = 1;
@@ -130,7 +137,7 @@ function render() {
     if (!s.visible || !s.result) continue;
     const R = s.result, own = [];
     const sub = R.series.some(x => x.pane !== 0 && !x.hidden) || (R.candles || []).some(x => x.pane !== 0) || (!R.overlay && R.hlines.length) ? nextPane++ : null;
-    for (const sp of R.series) if (!sp.hidden) { const p = sp.pane === 0 ? 0 : sub; own.push({ api: seriesFor(sp, p), pane: p }); }
+    for (const [i, sp0] of R.series.entries()) { const sp = sp0.hidden ? null : styledPlot(s, sp0, i); if (!sp) continue; const p = sp.pane === 0 ? 0 : sub; own.push({ api: seriesFor(sp, p), pane: p }); }
     for (const cs of R.candles || []) { const p = cs.pane === 0 ? 0 : sub; own.push({ api: candleSeriesFor(cs, p), pane: p }); }
     for (const h of R.hlines) {
       let host = R.overlay ? candles : (own.find(x => x.pane === sub) || {}).api;

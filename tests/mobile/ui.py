@@ -55,8 +55,8 @@ async def main():
         # Panda, whole turn
         await pg.click('[data-tab="panda"]'); await shot(pg, 'panda-empty'); check('Panda start screen fits', await pg.evaluate(WIDE) == '', await pg.evaluate(WIDE))
         await pg.fill('#prompt', 'Собери EMA 20'); await pg.click('#sendBtn'); await pg.wait_for_selector('.msg.ai .md-t', timeout=30000); await pg.wait_for_selector('.status', state='detached')
-        await pg.wait_for_timeout(500); await shot(pg, 'panda'); check('Panda answers, a wide table scrolls inside itself', await pg.evaluate(WIDE) == '' and await pg.locator('.card').count() == 1, await pg.evaluate(WIDE))
-        await pg.click('.card .btn'); await pg.wait_for_timeout(800); await shot(pg, 'chart'); check("Panda's script is on the chart with its table", await pg.locator('#tables .pt').count() == 1)
+        await pg.wait_for_timeout(500); await shot(pg, 'panda'); check('Panda answers, a wide table scrolls inside itself', await pg.evaluate(WIDE) == '' and await pg.locator('.card').count() == 2, await pg.evaluate(WIDE))
+        await pg.locator('.card .btn').last.click(); await pg.wait_for_timeout(800); await shot(pg, 'chart'); check("Panda's script is on the chart with its table", await pg.locator('#tables .pt').count() == 1)
         # connection lost in the middle of a turn
         await pg.click('[data-tab="panda"]'); await pg.fill('#prompt', 'Ещё раз'); await pg.click('#sendBtn'); await until(pg, "document.querySelectorAll('.msg.ai').length === 3")
         await ctx.set_offline(True); await pg.wait_for_timeout(300); await pg.evaluate("document.dispatchEvent(new Event('visibilitychange'))"); await pg.wait_for_selector('#offline:not(.hidden)', timeout=15000); await shot(pg, 'offline')

@@ -163,6 +163,7 @@ function applySnapshot(data) {
   for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (KEY_RE.test(k)) drop.push(k); }
   for (const k of drop) localStorage.removeItem(k);
   for (const [k, v] of Object.entries(data.keys || {})) if (KEY_RE.test(k)) store.set(k, v);
+  store.set('ql.sync.mine', ['scripts']); // the loaded layout decides what is on the chart, on the phone too
   location.reload();
 }
 const host = document.createElement('div'); host.className = 'tb-dd mc-only';

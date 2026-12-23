@@ -2,7 +2,7 @@
 // Only a private chat with the owner is answered; everyone else is ignored without a reply.
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
-/** get() → { token, chatId }; call(method, body, token, { timeoutMs, signal }); status() → HTML text */
+/** get() → { token, chatId }; call(method, body, token, { signal }); status() → HTML text */
 export function createTgBot({ get, call, status, pollSec = 25, idleMs = 5000, now = Date.now }) {
   const B = { error: null, lastChat: null, running: false };
   let paused = 0, ctrl = null, token = '', offset = 0, stopped = false;
@@ -24,18 +24,20 @@ export function createTgBot({ get, call, status, pollSec = 25, idleMs = 5000, no
       const t = get();
       if (paused || !t.token || !t.chatId) { B.running = false; await wait(paused ? 200 : idleMs); continue; }
       if (t.token !== token) { token = t.token; offset = 0; call('setMyCommands', { commands: [{ command: 'status', description: 'Что сейчас работает на ПК' }] }, token).catch(() => { /* only a hint in the menu */ }); }
-      ctrl = new AbortController();
+      const c = ctrl = new AbortController();
+      let late = false;
+      const timer = setTimeout(() => { late = true; c.abort(); }, (pollSec + 10) * 1000); // a dead connection never answers
       try {
-        const ups = await call('getUpdates', { offset, timeout: pollSec, allowed_updates: ['message'] }, token, { timeoutMs: (pollSec + 10) * 1000, signal: ctrl.signal });
+        const ups = await call('getUpdates', { offset, timeout: pollSec, allowed_updates: ['message'] }, token, { signal: c.signal });
         B.running = true; B.error = null; fails = 0;
         for (const u of ups) { offset = u.update_id + 1; try { await onMessage(u.message, t); } catch (e) { console.log(`telegram: ${e.message}`); } }
       } catch (e) {
-        if (ctrl.signal.aborted) continue;
+        if (c.signal.aborted && !late) continue;
         B.running = false; fails++;
         const msg = /conflict/i.test(e.message) ? 'этого бота уже опрашивает другая программа' : e.message;
         if (msg !== B.error) console.log(`telegram commands: ${msg}`);
         B.error = msg; await wait(Math.min(60000, 3000 * 2 ** Math.min(5, fails)));
-      }
+      } finally { clearTimeout(timer); }
     }
   }
   loop();

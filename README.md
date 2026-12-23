@@ -159,6 +159,7 @@ From source (Linux, or if I prefer not to use the installer)
 - **Bar Replay:** scripts re-run on revealed bars only, so they can't see the future. Paper trading with SL/TP and a results card: profit factor, drawdown, equity curve, CSV.
 - **Watchlist & alerts:** quotes and price alerts on a level cross (a line on the chart, a notification and Telegram).
 - **Watch mode:** the server evaluates `alert()` and `alertcondition()` on every closed bar and notifies Telegram or the browser, even with the tab closed.
+- **On your iPhone:** the chart, Panda and signals in your home network, with the same drawing tools; drawings and indicators are shared with the PC. Off by default, sign-in by a one-time code. The Telegram bot answers `/status`. [How to set it up](mobile/README.md).
 - **History:** every Panda chat and validation report is saved — search, continue a chat, export to Markdown.
 - **Library:** 24 built-in indicators and strategies, indicator templates, saved screen layouts.
 - **Data:** crypto from Binance via its public data mirror; optionally your own MetaTrader 5 account (Windows only).
@@ -179,7 +180,7 @@ The project ships no credentials; every user brings their own. Claude writes str
 - **Will it trade my money?** No. The Desk trades a paper account, sends Telegram signals or places orders on an **MT5 demo** account; the MetaTrader bridge refuses real accounts. Everything else only reads quotes.
 - **The check says "no significant edge". Is that a bug?** Most likely not: that's how most social-media strategies end. That's the point — learn it on history, not on your deposit.
 - **Can I use it without Claude?** Yes, everything except the chat.
-- **Where is my data?** Only on your computer. The server listens on 127.0.0.1 and is not open to the network.
+- **Where is my data?** Only on your computer. The server listens on 127.0.0.1 and is not open to the network, unless you turn on phone access for your home network yourself.
 
 ## Install from source
 
@@ -220,7 +221,7 @@ Still stuck? Click **Copy diagnostics** and paste the report into an [Issue](htt
 
 ## Security
 
-- The server binds to `127.0.0.1` and has no authentication. **Never expose it to a network.**
+- The server binds to `127.0.0.1` and has no authentication. **Never expose it to a network.** Phone access is a separate port, off by default: home network only, one-time code, a short list of allowed requests ([details](mobile/README.md#security)).
 - Panda runs inside Claude Code with permission to edit files in `agent/` and run `node ql.mjs …` without step-by-step confirmation. Pine code executes inside the server process.
 
 ## Disclaimer

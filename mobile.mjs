@@ -16,8 +16,9 @@ const COOKIE = 'ql_m';
 const VIRTUAL = /vethernet|virtualbox|vmware|hyper-v|wsl|docker|br-|veth|loopback|tailscale|zerotier|wireguard|tap|tun/i;
 
 // what a signed-in phone may call on the main server; everything else is 404
-const GET_OK = [/^\/api\/(config|version|klines|stream|quote|quotes|symbols|alerts|journal|library|library\/file|scripts|scripts\/file)$/, /^\/api\/journal\/[\w-]+$/];
-const POST_OK = [/^\/api\/(run|chat|reset)$/, /^\/api\/alerts\/(save|delete|toggle)$/, /^\/api\/watch\/toggle$/];
+const GET_OK = [/^\/api\/(config|version|klines|stream|quote|quotes|symbols|alerts|journal|library|library\/file|scripts|scripts\/file|shared|research|forward|validate\/defaults)$/,
+  /^\/api\/(journal|journal\/report|research|forward|validate\/job|repaint\/job)\/[\w-]+$/, /^\/api\/research\/[\w-]+\/report\/[\w-]+$/];
+const POST_OK = [/^\/api\/(run|chat|reset)$/, /^\/api\/alerts\/(save|delete|toggle)$/, /^\/api\/watch\/toggle$/, /^\/api\/shared$/, /^\/api\/(validate|repaint)(\/cancel)?$/, /^\/api\/forward\/(start|[\w-]+\/(stop|resume|telegram|delete))$/];
 export const routeAllowed = (method, p) => (method === 'GET' ? GET_OK : method === 'POST' ? POST_OK : []).some(re => re.test(p));
 
 const ip4 = s => String(s || '').replace(/^::ffff:/i, '');
@@ -67,12 +68,24 @@ const STATIC = {
   '/m/icon-180.png': [M + 'icon-180.png', 'image/png'],
   '/m/icon-512.png': [M + 'icon-512.png', 'image/png'],
   '/sw.js': [M + 'sw.js', 'text/javascript; charset=utf-8'],
+  ...Object.fromEntries(['sync', 'cards', 'drawings', 'validate', 'repaint', 'forward', 'journal'].map(f => [`/${f}.js`, [`public/${f}.js`, 'text/javascript; charset=utf-8']])), // the same files as on the PC
   '/i18n.js': ['public/i18n.js', 'text/javascript; charset=utf-8'],
   '/i18n-dict.js': ['public/i18n-dict.js', 'text/javascript; charset=utf-8'],
   '/vendor/lwc.js': ['node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js', 'text/javascript; charset=utf-8'],
   '/fonts/inter-latin-wght-normal.woff2': ['public/fonts/inter-latin-wght-normal.woff2', 'font/woff2'],
   '/fonts/inter-cyrillic-wght-normal.woff2': ['public/fonts/inter-cyrillic-wght-normal.woff2', 'font/woff2'],
 };
+// drawing tools and reports look like on the PC: the phone takes their rules from the desktop stylesheet
+const SHARED_CSS = /\.(dbtn|dgrp|dsep|dmore|dfly|dprops|dp-|dset|ind-|vd-|rs-|rp-(?!ui|pick|modal)|fw-|xc-|stats?\b|st-chatbtn)|#drawlayer/;
+export function sharedCss(css) {
+  const out = []; let depth = 0, from = 0;
+  css = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (let i = 0; i < css.length; i++) {
+    if (css[i] === '{') depth++;
+    else if (css[i] === '}' && --depth === 0) { const rule = css.slice(from, i + 1).trim(), sel = rule.slice(0, rule.indexOf('{')); if (SHARED_CSS.test(sel) && !sel.startsWith('@') && !/data-theme|light/.test(sel)) out.push(rule); from = i + 1; }
+  }
+  return out.join('\n');
+}
 STATIC['/apple-touch-icon.png'] = STATIC['/m/icon-180.png'];
 const SEC_HEADERS = {
   'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -120,6 +133,7 @@ export function createMobile({ root, file, main, signals, chat, port = 3790 }) {
       if (!clientAllowed(req.socket.remoteAddress)) return req.socket.destroy();
       if (!hostAllowed(req.headers.host || '', st.hosts)) return json(res, 403, { error: 'forbidden host' });
       const p = new URL(req.url, 'http://localhost').pathname;
+      if (req.method === 'GET' && p === '/m/shared.css') { res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-cache', ...SEC_HEADERS }); return res.end(sharedCss(fs.readFileSync(path.join(root, 'public', 'style.css'), 'utf8'))); }
       if (req.method === 'GET' && Object.hasOwn(STATIC, p)) { // the page itself holds no data, so it opens before the sign-in
         const [f, type] = STATIC[p];
         res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache', ...SEC_HEADERS });
@@ -167,6 +181,7 @@ export function createMobile({ root, file, main, signals, chat, port = 3790 }) {
       urls: lanAddrs().map(a => ({ url: `http://${a.address}:${st.port}`, name: a.name, virtual: a.virtual })),
       code: code ? { value: code.value, exp: code.exp } : null,
       devices: st.devices.map(({ hash, ...d }) => d),
+      setup: process.platform === 'win32' ? `powershell -ExecutionPolicy Bypass -File "${path.join(root, 'mobile', 'setup-windows.ps1')}"` : null, // opens the firewall port
     };
   }
   async function admin(act, b = {}) { // the PC's Settings page

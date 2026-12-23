@@ -37,7 +37,9 @@ const S = {
 store.set('ql.session', S.sessionId);
 let uid = Date.now();
 const newId = () => 's' + (uid++).toString(36);
-const saveScripts = () => store.set(K('ql.scripts'), S.scripts.map(({ id, name, code, inputs, style, visible }) => ({ id, name, code, inputs, style, visible })));
+const scriptsData = () => S.scripts.map(({ id, name, code, inputs, style, visible, file }) => ({ id, name, code, inputs, style, visible, file }));
+let SYNC = null; // the chart shared with the phone (sync.js): the main window only
+const saveScripts = () => { store.set(K('ql.scripts'), scriptsData()); if (SYNC) SYNC.touch('scripts'); };
 
 // ───────── chart ─────────
 const chartEl = $('chart');
@@ -181,7 +183,8 @@ const QLHub = EMBED ? null : (() => {
     if (es) { es.close(); es = null; }
     cur = want; if (!keys.length) return;
     es = new EventSource('/api/stream?subs=' + encodeURIComponent(want));
-    es.onmessage = ev => { let m; try { m = JSON.parse(ev.data); } catch { return; } for (const x of [...subs.values()]) if (x.key === m.key) { try { x.onMsg(m); } catch { /* cell gone */ } } };
+    es.onopen = () => { if (SYNC) SYNC.sync().catch(() => { /* the next reconnect tries again */ }); }; // whatever was missed while the connection was down
+    es.onmessage = ev => { let m; try { m = JSON.parse(ev.data); } catch { return; } if (m.shared) { if (SYNC) SYNC.receive(m.shared, m.items, m.rev); return; } for (const x of [...subs.values()]) if (x.key === m.key) { try { x.onMsg(m); } catch { /* cell gone */ } } };
     es.addEventListener('error', ev => { if (!ev || !ev.data) return; let m; try { m = JSON.parse(ev.data); } catch { return; } for (const x of [...subs.values()]) if (x.key === m.key) { try { x.onErr(m.error); } catch { /* cell gone */ } } });
   }
   const sched = () => { clearTimeout(timer); timer = setTimeout(connect, 60); };
@@ -1419,8 +1422,8 @@ async function send(text, opts = {}) {
         else if (ev.type === 'forward' && ev.test) turnChecks.push({ k: 'forward', verdict: ev.test.verdict, state: ev.test.state });
         if (ev.type === 'validation' && window.QLValidate) msgs.insertBefore(window.QLValidate.chatCard(ev.report, target.id && local ? S.scripts.find(x => x.id === target.id) : null), statusEl);
         else if (ev.type === 'forward' && window.QLForward) msgs.insertBefore(window.QLForward.chatCard(ev.test), statusEl);
-        else if (ev.type === 'crosscheck') msgs.insertBefore(crosscheckCard(ev.report), statusEl);
-        else if (ev.type === 'examples') msgs.insertBefore(examplesCard(ev.report), statusEl);
+        else if (ev.type === 'crosscheck') msgs.insertBefore(window.QLCards.crosscheck(ev.report), statusEl);
+        else if (ev.type === 'examples') msgs.insertBefore(window.QLCards.examples(ev.report), statusEl);
         else if (ev.type === 'video-frames') watchVideo(ev, txt => { stText = txt; if (statusEl.isConnected) statusEl.textContent = txt; });
         else if (ev.type === 'repaint' && window.QLRepaint) msgs.insertBefore(window.QLRepaint.chatCard(ev.report, target.id && local ? S.scripts.find(x => x.id === target.id) : null), statusEl);
         else if (ev.type === 'draw') C.draw(ev.items);
@@ -1524,6 +1527,39 @@ async function loadSymbols() {
   } catch (e) { log('symbols: ' + e.message); }
 }
 
+// ───────── one chart with the phone: drawings, indicators, watchlist ─────────
+async function applyShared(key, items) {
+  if (key === 'watchlist') { store.set('ql.watchlist', items.map(x => x.id)); window.dispatchEvent(new Event('ql:watchlist')); return; }
+  if (key !== 'scripts') { const k = 'ql.draw.' + key.slice(5), v = JSON.stringify(items); store.set(k, items); window.dispatchEvent(new StorageEvent('storage', { key: k, newValue: v })); return; } // drawings.js picks it up like an edit from another tab
+  const old = new Map(S.scripts.map(s => [s.id, s])), changed = [];
+  S.scripts = items.map(it => {
+    const s = old.get(it.id) || { result: null, error: null }, code = s.code !== it.code;
+    if (code || JSON.stringify(s.inputs || {}) !== JSON.stringify(it.inputs || {})) { s.result = null; s.error = null; if (code && old.has(it.id)) changed.push(s); }
+    return Object.assign(s, { style: undefined }, it);
+  });
+  store.set('ql.scripts', scriptsData());
+  if (S.selectedId && !S.scripts.some(s => s.id === S.selectedId)) selectScript(null);
+  const P = PNL(); if (P) for (const s of changed) P.onScriptChanged(s);
+  if (!S.bars.length) return; // the first load runs them all
+  for (const s of S.scripts.slice()) if (s.visible && !s.result && !s.error) await runScript(s);
+  renderAll();
+}
+if (!EMBED && window.QLSync) {
+  const DRAW = window.QLSync.DRAW;
+  SYNC = window.QLSync.create({
+    pull: since => api('/api/shared?since=' + since),
+    push: async (b, last) => { const r = await fetch('/api/shared', { method: 'POST', keepalive: !!last, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }); const j = await r.json(); if (!r.ok) { log('sync: ' + j.error, 'warn'); throw Object.assign(new Error(j.error), { refused: true }); } return j; },
+    keys: () => ['scripts', 'watchlist', ...Object.keys(localStorage).map(k => DRAW.exec(k)).filter(Boolean).map(m => 'draw|' + m[1])],
+    read: key => (key === 'scripts' ? scriptsData() : key === 'watchlist' ? (store.get('ql.watchlist', []) || []).map(id => ({ id })) : store.get('ql.draw.' + key.slice(5), []) || []),
+    write: (key, items) => { applyShared(key, items).catch(e => log('sync: ' + e.message, 'warn')); },
+    busy: key => key === 'draw|' + S.symbol && !!(window.QLDraw && window.QLDraw.busy()),
+    joined: store.get('ql.synced', false), mine: store.get('ql.sync.mine', []),
+  });
+  window.QLShared = { touch: SYNC.touch };
+  window.addEventListener('ql:drawings', () => SYNC.touch('draw|' + S.symbol));
+  window.addEventListener('storage', e => { const m = e.isTrusted && e.key && DRAW.exec(e.key); if (m) SYNC.touch('draw|' + m[1]); }); // multi-chart cells and other tabs
+}
+
 // ───────── boot ─────────
 setInterval(() => { $('clock').textContent = new Date().toISOString().slice(11, 19) + ' UTC'; }, 1000);
 (async () => {
@@ -1534,6 +1570,7 @@ setInterval(() => { $('clock').textContent = new Date().toISOString().slice(11, 
   $('barsSel').value = String(S.limit);
   applyScale();
   loadSymbols();
+  if (SYNC) { try { await SYNC.sync(); store.set('ql.synced', true); localStorage.removeItem('ql.sync.mine'); } catch (e) { log('sync: ' + e.message, 'warn'); } }
   await loadBars();
   if (!S.scripts.length && (FRESH || EMBED) && !store.get(K('ql.scripts'), null)) { // only the very first start: an emptied chart / layout stays empty
     S.scripts.push({ id: newId(), name: 'EMA 50', code: '//@version=6\nindicator("EMA 50", overlay=true)\nlen = input.int(50, "Период", minval=1)\nplot(ta.ema(close, len), "EMA", color=color.orange, linewidth=2)\n', inputs: {}, visible: true });
@@ -1597,44 +1634,6 @@ async function watchVideo(ev, status) {
   } finally { v.removeAttribute('src'); try { v.load(); } catch { /* ignore */ } v.remove(); }
 }
 
-// ───────── author's examples card: does the script take the trades the author shows? ─────────
-function examplesCard(rep) {
-  const d = document.createElement('div'); d.className = 'xc-card';
-  const ST = { match: ['совпало', 'ok'], near: ['рядом', 'mid'], far: ['далеко', 'bad'], opposite: ['наоборот', 'bad'], missed: ['не взяла', 'bad'], nodata: ['нет данных', 'na'] };
-  const v = rep.verdict || { code: 'na', title: '—', text: '' }, vc = { ok: 'ok', partial: 'mid', bad: 'bad', na: 'na' }[v.code] || 'na';
-  const num = x => (x === null || x === undefined || !Number.isFinite(+x)) ? '—' : String(+(+x).toPrecision(6));
-  const tm = t => new Date(t * 1000).toISOString().slice(5, 16).replace('T', ' ');
-  const arrow = dir => dir === 'short' ? '▼' : '▲';
-  const rows = (rep.rows || []).map(r => {
-    const [lab, cls] = ST[r.status] || ST.nodata;
-    const au = `${arrow(r.dir)} ${num(r.entry)}<div class="muted" data-noi18n>${esc(r.time || '')}</div>`;
-    const fo = r.found ? `${arrow(r.dir)} ${num(r.found.entry)}<div class="muted" data-noi18n>${tm(r.found.time)} UTC</div>` : '—';
-    return `<tr><td>${esc(r.id)}${r.frame ? ` <span class="muted">[${esc(r.frame)}]</span>` : ''}</td><td data-noi18n>${esc(r.symbol || '')} ${esc(r.tf || '')}</td><td>${au}</td><td>${fo}</td><td><span class="xc-st ${cls}"${r.error ? ` title="${esc(r.error)}"` : ''}>${lab}</span></td></tr>`;
-  }).join('');
-  const clk = Number.isFinite(rep.clockOffsetH) ? `<div class="xc-note">Часы на графике автора ≈ UTC${rep.clockOffsetH >= 0 ? '+' : ''}${rep.clockOffsetH}.</div>` : '';
-  d.innerHTML = `<div class="xc-h"><b>Примеры автора</b><span class="xc-v ${vc}">${esc(v.title)}</span></div><div class="xc-sub">${esc(v.text)}</div>`
-    + `<div class="md-tw"><table class="md-t"><thead><tr><th>Пример</th><th>Рынок</th><th>Автор</th><th>Стратегия</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
-    + clk + `<div class="xc-note">Проверяет, правильно ли поняты правила, а не прибыльность: примеры автор выбирал сам.</div>`;
-  return d;
-}
-
-// ───────── portability card: the same frozen script on other markets / timeframes ─────────
-function crosscheckCard(rep) {
-  const d = document.createElement('div'); d.className = 'xc-card';
-  const ST = { plus: ['в плюсе', 'ok'], zero: ['около нуля', 'mid'], minus: ['в минусе', 'bad'], few: ['мало сделок', 'na'], error: ['нет данных', 'na'] };
-  const v = rep.verdict || { code: 'na', title: '—', text: '' }, vc = { yes: 'ok', no: 'bad', mixed: 'mid', na: 'na' }[v.code] || 'na';
-  const num = (x, k = 2) => (x === null || x === undefined || !Number.isFinite(+x)) ? '—' : (+x).toFixed(k);
-  const rows = (rep.rows || []).map(r => {
-    const [lab, cls] = ST[r.status] || ST.error;
-    const sym = r.symbol && String(r.symbol).toUpperCase() !== r.market ? ` <span class="muted">${esc(r.symbol)}</span>` : '';
-    return `<tr><td>${esc(r.market)}${sym}</td><td>${esc(r.interval)}</td><td>${r.error ? '—' : r.n}</td><td>${r.error ? '—' : num(r.win * 100, 0) + '%'}</td><td>${r.error ? '—' : num(r.pf)}</td><td>${r.error ? '—' : (r.netPct >= 0 ? '+' : '') + num(r.netPct, 1) + '%'}</td><td><span class="xc-st ${cls}"${r.error ? ` title="${esc(r.error)}"` : ''}>${lab}</span></td></tr>`;
-  }).join('');
-  d.innerHTML = `<div class="xc-h"><b>Переносимость</b><span class="xc-v ${vc}">${esc(v.title)}</span></div>`
-    + `<div class="xc-sub">${esc(v.text)}</div>`
-    + `<div class="md-tw"><table class="md-t"><thead><tr><th>Рынок</th><th>ТФ</th><th>Сделок</th><th>В плюс</th><th>PF</th><th>Итог</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
-    + `<div class="xc-note">Параметры заморожены, издержки брокера, подбора нет: каждая строка — проверка вне выборки.</div>`;
-  return d;
-}
 function videoCard(v) {
   const el = document.createElement('div'); el.className = 'vd-card';
   const min = Math.max(1, Math.round((v.duration || 0) / 60));

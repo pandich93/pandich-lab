@@ -17,6 +17,7 @@ import { makeRepaintTracker, lintRepaint, summarizeRepaint, compareWarmup } from
 import { archiveInstrument, archiveBars, archiveRange } from './history.mjs';
 import { createMobile } from './mobile.mjs';
 import { createTgBot } from './tgbot.mjs';
+import { createShared } from './shared.mjs';
 import { DEV_SHARE, HOLD_MAX, PER_TURN, CRITERIA, PRESETS, GRID_MAX, normCriteria, holdCriteria, splitBars, evaluate, gates, closeness, firstFail, brief, familyOf, guardFails, gridCells, regimeIndex, byRegime } from './search.mjs';
 import { createRequire } from 'node:module';
 const PCore = createRequire(import.meta.url)('./public/profile-core.js'); // Market Profile (shared with the chart)
@@ -704,7 +705,7 @@ const fmtUtc = t => new Date(t * 1000).toISOString().slice(0, 16).replace('T', '
 async function tgCall(method, body, token = tg().token, { timeoutMs = 12000, signal } = {}) {
   if (!token) throw new Error('Telegram: токен бота не задан');
   let r;
-  try { r = await fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) }); }
+  try { r = await fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}), signal: signal || AbortSignal.timeout(timeoutMs) }); }
   catch (e) { throw new Error(`Telegram недоступен: ${e.cause?.code || e.message}`); }
   const j = await r.json().catch(() => ({}));
   if (!j.ok) throw new Error(`Telegram: ${j.description || r.status}`);
@@ -2777,13 +2778,24 @@ async function buildDrawing(st, spec) {
   return { type: spec.type, pts, style };
 }
 
+// A page on the PC puts Panda's drawings on its own chart. A phone may be locked in the middle of the turn, so for it the server
+// writes them into the shared chart itself: they appear on the phone and on the PC.
+const DRAW_COLOR = { vp_range: '#F23645', vp_anchor: '#F23645', long: '#089981', short: '#F23645', text: '#E0E3EB', flag: '#F23645' };
+function emitDraw(st, items) {
+  if (st.sharedDraw) {
+    const set = items.map(d => ({ id: 'd' + crypto.randomUUID().slice(0, 13), type: d.type, pts: d.pts, style: { color: DRAW_COLOR[d.type] || '#2962FF', width: d.type === 'avwap' ? 2 : 1, dash: 'solid', fill: true, text: '', fontSize: 14, extend: false, ...d.style }, locked: false, hidden: false }));
+    SHARED.change({ key: `draw|${st.chart.symbol}`, set });
+  }
+  if (st.emit) st.emit({ type: 'draw', items });
+}
+
 async function agentTurnClaudeCode(body, emit) {
   const sid = String(body.sessionId || 'default');
   const model = CFG.models.includes(body.model) ? body.model : CFG.defaultModel;
   const st = live.get(sid) || { ccSession: (jrLoad(sid) || {}).ccSession || null }; // a chat continued from the journal resumes its Claude Code session
   st.chart = { symbol: String(body.symbol || 'BTCUSDT').toUpperCase(), interval: normTf(body.interval) || '15m', limit: body.limit };
   const ru = Number(body.replayUntil); if (Number.isFinite(ru) && ru > 0) st.chart.until = Math.floor(ru); // Bar Replay: Panda sees only revealed bars
-  st.emit = emit; st.lastGood = null;
+  st.emit = emit; st.lastGood = null; st.sharedDraw = !!body.sharedDraw;
   live.set(sid, st);
 
   const ctxLines = [`[Chart: ${st.chart.symbol} ${st.chart.interval}, ${st.chart.limit || CFG.defaultBars} bars]`];
@@ -3548,6 +3560,8 @@ async function mt5Reconnect() {
 const STATIC = {
   '/': ['public/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
+  '/sync.js': ['public/sync.js', 'text/javascript; charset=utf-8'],
+  '/cards.js': ['public/cards.js', 'text/javascript; charset=utf-8'],
   '/drawings.js': ['public/drawings.js', 'text/javascript; charset=utf-8'],
   '/panels.js': ['public/panels.js', 'text/javascript; charset=utf-8'],
   '/chartui.js': ['public/chartui.js', 'text/javascript; charset=utf-8'],
@@ -3583,6 +3597,8 @@ const STATIC = {
   '/vendor/lwc.js': ['node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js', 'text/javascript; charset=utf-8'],
 };
 
+const SINKS = new Set(); // every open page's live stream
+const SHARED = createShared({ file: path.join(DATA_DIR, 'shared.json'), send: m => { for (const s of SINKS) { try { s('message', m); } catch { /* page closed */ } } } });
 const CHAT_BUSY = new Map(); // chat id → Panda turns running now (a phone that lost the connection waits for the end of its turn)
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -3660,11 +3676,19 @@ const server = http.createServer(async (req, res) => {
       else subs.add(`${symbol}|${interval}`);
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
       res.write(': connected\n\n');
-      const sink = sseSink(res);
+      const sink = sseSink(res); SINKS.add(sink);
       const offs = [...subs].map(k => { const [sy, tf] = k.split('|'); return subscribe(sy, tf, sink); });
       const ping = setInterval(() => res.write(': ping\n\n'), 15000);
-      res.on('close', () => { clearInterval(ping); offs.forEach(f => f()); });
+      res.on('close', () => { clearInterval(ping); SINKS.delete(sink); offs.forEach(f => f()); });
       return;
+    }
+    if (url.pathname === '/api/shared') { // drawings, indicators and the watchlist, common for the PC and the phone
+      if (req.method === 'GET') return sendJSON(res, 200, { ok: true, ...SHARED.since(Number(url.searchParams.get('since')) || 0) });
+      if (req.method === 'POST') {
+        if (!localOrigin(req)) return sendJSON(res, 403, { error: 'forbidden origin' });
+        const b = await readBody(req);
+        try { return sendJSON(res, 200, { ok: true, ...SHARED.change(b) }); } catch (e) { return sendJSON(res, 400, { ok: false, error: e.message }); }
+      }
     }
     if (req.method === 'GET' && url.pathname === '/api/quote') {
       const symbol = (url.searchParams.get('symbol') || '').toUpperCase();
@@ -4162,7 +4186,7 @@ const server = http.createServer(async (req, res) => {
         while (job.state === 'running' && Date.now() - t0 < 100000) await new Promise(r => setTimeout(r, 400));
         if (job.state === 'running') return sendJSON(res, 200, { ok: true, summary: `STILL RUNNING (${job.done}/${job.total}). Call: node ql.mjs examples-status ${job.id}` });
         if (job.state !== 'done') return sendJSON(res, 200, { ok: false, error: job.error || job.state });
-        if (st.emit) { st.emit({ type: 'examples', report: job.report }); if (job.draws && job.draws.length) st.emit({ type: 'draw', items: job.draws }); job.shown = true; }
+        if (st.emit) { st.emit({ type: 'examples', report: job.report }); if (job.draws && job.draws.length) emitDraw(st, job.draws); job.shown = true; }
         return sendJSON(res, 200, { ok: true, summary: summarizeExamples(job.report) });
       } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
     }
@@ -4173,7 +4197,7 @@ const server = http.createServer(async (req, res) => {
       while (job.state === 'running' && Date.now() - t0 < 100000) await new Promise(r => setTimeout(r, 400));
       if (job.state === 'running') return sendJSON(res, 200, { ok: true, summary: `STILL RUNNING (${job.done}/${job.total}). Call again: node ql.mjs examples-status ${job.id}` });
       if (job.state !== 'done') return sendJSON(res, 200, { ok: false, error: job.error || job.state });
-      if (st && st.emit && !job.shown) { job.shown = true; st.emit({ type: 'examples', report: job.report }); if (job.draws && job.draws.length) st.emit({ type: 'draw', items: job.draws }); }
+      if (st && st.emit && !job.shown) { job.shown = true; st.emit({ type: 'examples', report: job.report }); if (job.draws && job.draws.length) emitDraw(st, job.draws); }
       return sendJSON(res, 200, { ok: true, summary: summarizeExamples(job.report) });
     }
     if (req.method === 'POST' && url.pathname === '/api/agent/crosscheck') {
@@ -4451,13 +4475,14 @@ const server = http.createServer(async (req, res) => {
       try {
         const specs = Array.isArray(b.items) ? b.items : [b.items];
         const items = []; for (const sp of specs.slice(0, 50)) items.push(await buildDrawing(st, sp));
-        if (st.emit) st.emit({ type: 'draw', items });
+        emitDraw(st, items);
         return sendJSON(res, 200, { ok: true, summary: `Drew ${items.length} object(s): ${items.map(i => i.type).join(', ')}` });
       } catch (e) { return sendJSON(res, 200, { ok: false, error: e.message }); }
     }
     if (req.method === 'POST' && url.pathname === '/api/agent/draw-clear') {
       const b = await readBody(req); const st = liveFor(b.sid);
-      if (st && st.emit) st.emit({ type: 'draw-clear' });
+      if (st && st.sharedDraw) { const key = `draw|${st.chart.symbol}`, del = SHARED.items(key).filter(d => d.style && d.style.agent).map(d => d.id); if (del.length) SHARED.change({ key, del }); }
+      else if (st && st.emit) st.emit({ type: 'draw-clear' });
       return sendJSON(res, 200, { ok: true, summary: 'Removed drawings previously made by Panda' });
     }
     if (req.method === 'POST' && url.pathname === '/api/agent/watch-add') {

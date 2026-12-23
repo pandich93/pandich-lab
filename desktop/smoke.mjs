@@ -9,6 +9,7 @@ import path from 'node:path';
 
 const SERVER_DIR = path.resolve(process.argv[2] || '.');
 const PORT = 38000 + Math.floor(Math.random() * 900);
+const PHONE = PORT + 1000;
 const base = `http://127.0.0.1:${PORT}`;
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ql-smoke-'));
 const fails = [];
@@ -16,12 +17,12 @@ const ok = (cond, what) => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${what}`); 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // 1. files the packaged server and Panda need (a missing one broke a real release before: "Cannot find package 'pinets'")
-for (const f of ['server.mjs', 'validate.mjs', 'repaint.mjs', 'forward.mjs', 'search.mjs', 'desk.mjs', 'history.mjs', 'lzma.mjs', 'public/index.html', 'public/app.js', 'public/shell.js', 'public/fonts/inter-latin-wght-normal.woff2',
+for (const f of ['server.mjs', 'validate.mjs', 'repaint.mjs', 'forward.mjs', 'search.mjs', 'desk.mjs', 'history.mjs', 'lzma.mjs', 'mobile.mjs', 'tgbot.mjs', 'shared.mjs', 'public/sync.js', 'mobile/setup-windows.ps1', 'public/m/index.html', 'public/m/app.js', 'public/index.html', 'public/app.js', 'public/shell.js', 'public/fonts/inter-latin-wght-normal.woff2',
   'agent/system.md', 'agent/video.md', 'agent/research.md', 'agent/autosearch.md', 'agent/ql.mjs', 'agent/commands.mjs', 'library', 'node_modules/pinets/package.json']) {
   ok(fs.existsSync(path.join(SERVER_DIR, f)), `file ${f}`);
 }
 
-const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', PORT: String(PORT), QL_HOME: home, MOCK: '1', MT5: '0', QL_PYTHON: 'none-smoke', CLAUDE_BIN: 'none-smoke' };
+const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', PORT: String(PORT), QL_MOBILE_PORT: String(PHONE), QL_HOME: home, MOCK: '1', MT5: '0', QL_PYTHON: 'none-smoke', CLAUDE_BIN: 'none-smoke' };
 const srv = spawn(process.execPath, [path.join(SERVER_DIR, 'server.mjs')], { cwd: SERVER_DIR, env, stdio: ['ignore', 'pipe', 'pipe'] });
 let log = '';
 srv.stdout.on('data', d => { log += d; }); srv.stderr.on('data', d => { log += d; });
@@ -44,6 +45,12 @@ try {
     ok(ind.ok, `Pine indicator runs${ind.ok ? '' : ': ' + ind.error}`);
     const str = await post('/api/run', { code: '//@version=6\nstrategy("X", overlay=true)\nf = ta.ema(close, 10)\ns = ta.ema(close, 30)\nif ta.crossover(f, s)\n    strategy.entry("L", strategy.long)\nif ta.crossunder(f, s)\n    strategy.close("L")\n', symbol: 'BTCUSDT', interval: '15m' });
     ok(str.ok, `Pine strategy runs${str.ok ? '' : ': ' + str.error}`);
+    // 5. phone access: closed until it is turned on, then serves its page and asks for a code
+    const phone = p => fetch(`http://127.0.0.1:${PHONE}${p}`).then(r => r.status, () => 0);
+    ok(await phone('/') === 0, 'phone port is closed by default');
+    const mob = await post('/api/mobile/enable', {});
+    ok(mob.listening && await phone('/') === 200, `phone page served${mob.error ? ': ' + mob.error : ''}`);
+    ok(await phone('/api/config') === 401, 'phone data needs a sign-in code');
   }
 } catch (e) {
   ok(false, `unexpected: ${e.message}`);

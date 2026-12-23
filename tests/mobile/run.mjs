@@ -52,6 +52,11 @@ try {
   ok('bars and signals after the sign-in', (await (await fetch(`${PH}/api/klines?symbol=BTCUSDT&interval=15m&limit=50`, { headers: A })).json()).bars?.length > 0 && Array.isArray((await (await fetch(`${PH}/api/m/signals`, { headers: A })).json()).watches));
   ok('closed routes stay closed after the sign-in', (await fetch(`${PH}/api/health`, { headers: A })).status === 404 && (await post(`${PH}/api/admin/shutdown`, {}, AO)).status === 404 && (await post(`${PH}/api/mobile/disable`, {}, AO)).status === 404);
   ok('POST without our Origin is refused', (await post(`${PH}/api/alerts/save`, { symbol: 'BTCUSDT', price: 1 }, A)).status === 403);
+  const line = { id: 'd1', type: 'hline', pts: [{ t: 1, p: 2 }], style: { color: '#fff' } }, share = (b, h = AO) => post(`${PH}/api/shared`, b, h);
+  const sh = await (await share({ key: 'draw|BTCUSDT', set: [line] })).json(), seen = await (await fetch(`${PC}/api/shared`)).json();
+  ok('a drawing from the phone is stored on the PC', sh.ok && seen.keys['draw|BTCUSDT'].items[0].id === 'd1' && Object.keys((await (await fetch(`${PC}/api/shared?since=${sh.rev}`)).json()).keys).length === 0);
+  const bad = [{ key: '__proto__', set: [line] }, { key: 'settings', set: [line] }, { key: 'draw|X', set: [{ ...line, id: '"><img>' }] }, { key: 'draw|X', set: [{ ...line, type: '<b>' }] }, { key: 'draw|X', set: [{ ...line, style: { color: '"><script>' } }] }, { key: 'draw|X', set: [{ ...line, pts: [{ t: 'a', p: 1 }] }] }, { key: 'scripts', set: [{ id: 's', name: 1, code: '' }] }];
+  ok('broken or foreign shared items are refused', (await Promise.all(bad.map(b => share(b)))).every(r => r.status === 400) && (await share({ key: 'scripts', set: [] }, { cookie, origin: 'http://evil.example' })).status === 403 && (await share({ key: 'scripts' }, { origin: PH })).status === 401);
   const al = await (await post(`${PH}/api/alerts/save`, { symbol: 'BTCUSDT', price: 1, cond: 'cross' }, AO)).json();
   ok('an alert can be set from the phone', al.ok === true, JSON.stringify(al));
   const file = fs.readFileSync(path.join(home, 'data', 'mobile.json'), 'utf8');

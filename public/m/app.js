@@ -8,13 +8,16 @@ const store = {
   set(k, v) { try { localStorage.setItem('m.' + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
 };
 const newSession = () => 'phone-' + Math.random().toString(36).slice(2, 12);
+const newId = () => 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const S = {
   symbol: store.get('symbol', ''), interval: store.get('interval', '15m'), bars: [], prev: null, digits: 2,
-  scripts: store.get('scripts', []).map(s => ({ ...s, visible: true, result: null })),
+  scripts: store.get('scripts', []).map(s => ({ ...s, id: s.id || newId(), visible: s.visible !== false, result: null })), selectedId: null,
   session: store.get('session', '') || newSession(), busy: false, symbols: [], sig: null, tab: 'chart', in: false,
 };
 store.set('session', S.session);
-const saveScripts = () => { store.set('scripts', S.scripts.map(({ name, code, file }) => ({ name, code, file }))); $('indN').textContent = S.scripts.length || ''; };
+const scriptsData = () => S.scripts.map(({ id, name, code, inputs, style, visible, file }) => ({ id, name, code, inputs, style, visible, file }));
+let SYNC = null; // the chart shared with the PC (sync.js)
+const saveScripts = () => { store.set('scripts', scriptsData()); $('indN').textContent = S.scripts.filter(s => s.visible).length || ''; if (SYNC) SYNC.touch('scripts'); };
 
 // ───────── requests: 401 → sign-in screen, no answer → «ПК не в сети» ─────────
 class Offline extends Error {}
@@ -24,7 +27,7 @@ async function api(path, body, ms = 60000) {
   catch (e) { throw e.name === 'TimeoutError' && ms > 10000 ? new Error('ПК отвечает слишком долго') : new Offline('ПК не в сети'); }
   if (r.status === 401) { showLogin(); throw new Error('нужен вход по коду'); }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { refused: r.status === 400 });
   return j;
 }
 let misses = 0, pinging = false;
@@ -61,10 +64,13 @@ const chart = LWC.createChart($('chart'), {
   crosshair: { mode: LWC.CrosshairMode.Normal },
 });
 const candles = chart.addSeries(LWC.CandlestickSeries, { upColor: '#26a69a', downColor: '#ef5350', borderUpColor: '#26a69a', borderDownColor: '#ef5350', wickUpColor: '#26a69a', wickDownColor: '#ef5350' });
+const DR = () => window.QLDraw;
+const redrawTools = () => { if (DR()) DR().redraw(); };
+window.QL = { chart, candles, getBars: () => S.bars, getSymbol: () => S.symbol, getInterval: () => S.interval }; // for drawings.js
 const R = createRenderer({ chart, candles, S, cv: $('overlay'), tablesEl: $('tables') });
 chart.timeScale().subscribeVisibleLogicalRangeChange(R.requestDraw);
 new ResizeObserver(() => { R.requestDraw(); R.renderTables(); }).observe($('chart'));
-for (const ev of ['touchmove', 'touchend', 'pointerup', 'wheel']) $('chart').addEventListener(ev, R.requestDraw, { passive: true }); // the price scale moves without a time-range event
+for (const ev of ['touchmove', 'touchend', 'pointerup', 'wheel']) $('chart').addEventListener(ev, () => { R.requestDraw(); redrawTools(); }, { passive: true }); // the price scale moves without a time-range event
 
 const chartMsg = (t = '') => { $('chartMsg').textContent = t; };
 function paintPrice() {
@@ -86,36 +92,65 @@ async function loadChart() {
     S.bars = k.bars; candles.applyOptions({ priceFormat: { type: 'price', precision: S.digits, minMove: 1 / 10 ** S.digits } });
     candles.setData(S.bars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
     if (fresh) { chart.priceScale('right').applyOptions({ autoScale: true }); chart.timeScale().scrollToRealTime(); }
-    chartMsg(); paintPrice(); startStream(); runAll();
+    window.dispatchEvent(new Event('ql:data')); chartMsg(); paintPrice(); startStream(); runAll();
   } catch (e) { if (id === loadId) { S.bars = []; candles.setData([]); for (const s of S.scripts) s.result = null; S.shown = null; R.render(); chartMsg(e.message); paintPrice(); } }
 }
 let runId = 0;
 async function runAll() {
   const id = ++runId, { symbol, interval } = S;
-  await Promise.all(S.scripts.map(async s => {
-    try { const r = await api('/api/run', { code: s.code, symbol, interval, limit: 1000 }, 120000); if (id === runId) { s.result = r.ok ? r.result : null; s.error = r.ok ? null : r.error; } }
+  await Promise.all(S.scripts.filter(s => s.visible).map(async s => {
+    try { const r = await api('/api/run', { code: s.code, symbol, interval, limit: 1000, inputs: s.inputs || {} }, 120000); if (id === runId) { s.result = r.ok ? r.result : null; s.error = r.ok ? null : r.error; } }
     catch (e) { if (id === runId) { s.result = null; s.error = e.message; } }
   }));
   if (id !== runId) return;
-  R.render(); const bad = S.scripts.find(s => s.error); chartMsg(bad ? `${bad.name}: ${bad.error}`.slice(0, 120) : '');
+  R.render(); redrawTools(); const bad = S.scripts.find(s => s.visible && s.error); chartMsg(bad ? `${bad.name}: ${bad.error}`.slice(0, 120) : '');
 }
 let es = null, rerun = 0;
 function stopStream() { if (es) es.close(); es = null; clearTimeout(rerun); }
 function startStream() {
   stopStream(); const key = `${S.symbol}|${S.interval}`;
   es = new EventSource('/api/stream?subs=' + encodeURIComponent(key));
+  es.onopen = () => pullShared();
   es.onmessage = ev => {
-    let m; try { m = JSON.parse(ev.data); } catch { return; } if (m.key !== key || !S.bars.length) return;
+    let m; try { m = JSON.parse(ev.data); } catch { return; } if (m.shared) return SYNC.receive(m.shared, m.items, m.rev); if (m.key !== key || !S.bars.length) return;
     let added = false;
     for (const b of m.bars) {
       const last = S.bars.at(-1); if (b.time < last.time) continue;
       if (b.time > last.time) { S.bars.push(b); added = true; } else S.bars[S.bars.length - 1] = b;
       candles.update({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close });
     }
-    paintPrice(); R.requestDraw();
+    paintPrice(); R.requestDraw(); redrawTools();
     if ((added || m.newBar) && S.scripts.length) { clearTimeout(rerun); rerun = setTimeout(runAll, 500); }
   };
 }
+// ───────── one chart with the PC: drawings, indicators, the watchlist ─────────
+const DRAW = window.QLSync.DRAW, lsGet = k => { try { return JSON.parse(localStorage.getItem(k)) || []; } catch { return []; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage unavailable */ } };
+let watch = [];
+function applyShared(key, items) {
+  if (key === 'watchlist') { watch = items.map(x => x.id); return; }
+  if (key !== 'scripts') { const k = 'ql.draw.' + key.slice(5); lsSet(k, items); window.dispatchEvent(new StorageEvent('storage', { key: k, newValue: JSON.stringify(items) })); return; } // drawings.js picks it up like an edit from another tab
+  const old = new Map(S.scripts.map(s => [s.id, s]));
+  S.scripts = items.map(it => { const s = old.get(it.id) || {}; if (s.code !== it.code || JSON.stringify(s.inputs || {}) !== JSON.stringify(it.inputs || {})) { s.result = null; s.error = null; } return Object.assign(s, { style: undefined, file: undefined }, it); });
+  store.set('scripts', scriptsData()); $('indN').textContent = S.scripts.filter(s => s.visible).length || '';
+  if (S.bars.length) { if (S.scripts.some(s => s.visible && !s.result && !s.error)) runAll(); else { R.render(); redrawTools(); } }
+}
+SYNC = window.QLSync.create({
+  pull: since => api('/api/shared?since=' + since, null, 15000), push: b => api('/api/shared', b, 15000),
+  keys: () => ['scripts', 'watchlist', ...Object.keys(localStorage).map(k => DRAW.exec(k)).filter(Boolean).map(m => 'draw|' + m[1])],
+  read: key => (key === 'scripts' ? scriptsData() : key === 'watchlist' ? watch.map(id => ({ id })) : lsGet('ql.draw.' + key.slice(5))),
+  write: applyShared, busy: key => key === 'draw|' + S.symbol && !!(DR() && DR().busy()), joined: store.get('synced', false),
+});
+async function pullShared() { try { await SYNC.sync(); store.set('synced', true); } catch { /* the next reconnect tries again */ } }
+window.addEventListener('ql:drawings', () => SYNC.touch('draw|' + S.symbol));
+function paintTools(on) { store.set('tools', on); $('dtools').classList.toggle('hidden', !on); $('drawBtn').setAttribute('aria-pressed', on); if (!on && DR()) DR().ui.setTool(null); }
+$('drawBtn').onclick = () => paintTools($('dtools').classList.contains('hidden'));
+// what the PC's report windows expect from the page around them
+window.QLApp = { S, esc, md, api, chart, candles, EMBED: false, saveScripts, selectScript: id => { S.selectedId = id; }, setChart: (s, t) => { tab('chart'); return setChart(s, t); }, renderAll: () => { R.render(); redrawTools(); },
+  barSec: b => (b.length > 1 ? b.at(-1).time - b.at(-2).time : 60), log: () => {},
+  runScript: async s => { const r = await api('/api/run', { code: s.code, symbol: S.symbol, interval: S.interval, limit: 1000, inputs: s.inputs || {} }, 120000); s.result = r.ok ? r.result : null; s.error = r.ok ? null : r.error; } };
+window.QLChat = { restore() {}, prefill(text) { tab('panda'); $('prompt').value = text; grow(); } };
+
 const TFS = ['1m', '5m', '15m', '1h', '4h', '1d'];
 function paintTfs() {
   const list = TFS.includes(S.interval) ? TFS : [...TFS, S.interval];
@@ -136,15 +171,21 @@ function closeSheet() { $('sheet').classList.add('hidden'); $('sheetBox').innerH
 $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
 
 $('symBtn').onclick = async () => {
-  const box = sheet('Символ', '<input class="in" id="q" placeholder="Поиск: XAUUSD, BTCUSDT…" autocapitalize="characters" autocorrect="off" spellcheck="false"><div id="symList" data-noi18n></div>');
+  const box = sheet('Символ', '<input class="in" id="q" placeholder="Поиск: XAUUSD, BTCUSDT…" autocapitalize="characters" autocorrect="off" spellcheck="false"><div id="symList"></div>');
   const draw = () => {
     const q = ($('q') ? $('q').value : '').trim().toUpperCase();
     const hit = S.symbols.filter(s => !q || s.name.toUpperCase().includes(q) || String(s.desc).toUpperCase().includes(q)).slice(0, 60);
     if (q && !hit.some(s => s.name.toUpperCase() === q)) hit.push({ name: q, desc: '' });
-    if ($('symList')) $('symList').innerHTML = hit.map(s => `<button class="row" data-s="${esc(s.name)}"><div><b>${esc(s.name)}</b><small>${esc(s.desc || '')}</small></div></button>`).join('');
+    const row = s => { const on = watch.includes(s.name.toUpperCase()); return `<div class="row"><button class="go" data-s="${esc(s.name)}"><b data-noi18n>${esc(s.name)}</b><small data-noi18n>${esc(s.desc || '')}</small></button><button class="star" data-w="${esc(s.name)}" role="switch" aria-checked="${on}" aria-label="Мой список">${on ? '★' : '☆'}</button></div>`; };
+    const mine = q ? [] : watch.map(name => S.symbols.find(s => s.name.toUpperCase() === name) || { name, desc: '' });
+    if ($('symList')) $('symList').innerHTML = (mine.length ? `<div class="h">Мой список</div>${mine.map(row).join('')}<div class="h">Все символы</div>` : '') + hit.filter(s => !mine.includes(s)).map(row).join('');
   };
   draw(); $('q').oninput = draw;
-  box.querySelector('#symList').onclick = e => { const b = e.target.closest('[data-s]'); if (b) { closeSheet(); setChart(b.dataset.s); } };
+  box.querySelector('#symList').onclick = e => {
+    const b = e.target.closest('[data-s]'), w = e.target.closest('[data-w]');
+    if (w) { const n = w.dataset.w.toUpperCase(); watch = watch.includes(n) ? watch.filter(x => x !== n) : [...watch, n]; SYNC.touch('watchlist'); return draw(); }
+    if (b) { closeSheet(); setChart(b.dataset.s); }
+  };
   await loadSymbols().catch(() => {}); draw();
 };
 async function loadSymbols() {
@@ -152,9 +193,12 @@ async function loadSymbols() {
   S.symbols = [...j.mt5.symbols, ...j.crypto.map(name => ({ name, desc: 'Binance' }))];
 }
 
-const same = (a, b) => (a.file ? a.file === b.file : a.name === b.name);
-function addScript(s) { // the same script again replaces the older one; five are enough for a phone screen
-  S.scripts = S.scripts.filter(x => !same(x, s) && x.name !== s.name).concat({ ...s, visible: true, result: s.result || null }).slice(-5); saveScripts();
+const onChart = (file, name) => S.scripts.find(s => (s.file && s.file === file) || s.name === name);
+function addScript({ name, code, file }, id) { // the same script again updates the one on the chart, with its inputs
+  let s = S.scripts.find(x => x.id === id) || onChart(file, name);
+  if (!s) { s = { id: newId(), inputs: {} }; S.scripts.push(s); }
+  Object.assign(s, { name, code, visible: true, result: null, error: null }); if (file) s.file = file;
+  saveScripts(); return s;
 }
 $('indBtn').onclick = async () => {
   const box = sheet('Индикаторы', '<div class="empty">загрузка…</div>');
@@ -162,10 +206,9 @@ $('indBtn').onclick = async () => {
   if (!box.querySelector('.empty')) return;
   const seen = new Set(); mine = mine.filter(x => !seen.has(x.name) && seen.add(x.name)).slice(0, 40);
   const draw = () => {
-    const row = (x, src) => { const on = S.scripts.some(s => s.file === src + x.file); return `<button class="row" role="switch" aria-checked="${on}" data-src="${src}" data-f="${esc(x.file)}" data-n="${esc(x.name)}"><div><b>${esc(x.name)}</b>${x.desc ? `<small>${esc(x.desc)}</small>` : ''}</div><span class="sw" aria-checked="${on}"></span></button>`; };
-    const other = S.scripts.filter(s => !s.file || ![...mine.map(x => 'my:' + x.file), ...lib.map(x => 'lib:' + x.file)].includes(s.file));
+    const row = (x, src) => { const on = !!onChart(src + x.file, x.name); return `<button class="row" role="switch" aria-checked="${on}" data-src="${src}" data-f="${esc(x.file)}" data-n="${esc(x.name)}"><div><b>${esc(x.name)}</b>${x.desc ? `<small>${esc(x.desc)}</small>` : ''}</div><span class="sw" aria-checked="${on}"></span></button>`; };
     const h = `<div class="lb"><span>Таблицы скриптов на графике</span><button class="sw" id="tblSw" role="switch" aria-label="Таблицы скриптов на графике" aria-checked="${store.get('tables', true)}"></button></div>
-      ${other.length ? `<div class="h">На графике</div>${other.map(s => `<div class="row"><div><b data-noi18n>${esc(s.name)}</b></div><button class="del" data-rm="${esc(s.name)}">Убрать</button></div>`).join('')}` : ''}
+      ${S.scripts.length ? `<div class="h">На графике</div>${S.scripts.map(s => `<div class="row"><div><b data-noi18n>${esc(s.name)}</b>${s.error ? `<small data-noi18n>${esc(s.error)}</small>` : ''}</div><button class="sw" role="switch" aria-label="Показать на графике" aria-checked="${s.visible}" data-eye="${esc(s.id)}"></button><button class="del" data-rm="${esc(s.id)}">Убрать</button></div>`).join('')}` : ''}
       ${mine.length ? `<div class="h">Мои скрипты</div><div data-noi18n>${mine.map(x => row(x, 'my:')).join('')}</div>` : ''}<div class="h">Встроенные</div>${lib.map(x => row(x, 'lib:')).join('')}`;
     const top = box.scrollTop, head = box.querySelector('.sheet-h'); while (head.nextSibling) head.nextSibling.remove(); head.insertAdjacentHTML('afterend', h); box.scrollTop = top;
   };
@@ -173,10 +216,13 @@ $('indBtn').onclick = async () => {
   box.onclick = async e => {
     if (e.target.closest('#tblSw')) { store.set('tables', !store.get('tables', true)); applyTables(); return draw(); }
     const rm = e.target.closest('[data-rm]'), b = e.target.closest('[data-f]');
-    if (rm) { S.scripts = S.scripts.filter(s => s.name !== rm.dataset.rm); saveScripts(); draw(); return runAll(); }
+    const eye = e.target.closest('[data-eye]');
+    if (eye) { const s = S.scripts.find(x => x.id === eye.dataset.eye); if (s) s.visible = !s.visible; saveScripts(); draw(); return runAll(); }
+    if (rm) { S.scripts = S.scripts.filter(s => s.id !== rm.dataset.rm); saveScripts(); draw(); return runAll(); }
     if (!b || b.disabled) return; b.disabled = true; const file = b.dataset.src + b.dataset.f;
     try {
-      if (S.scripts.some(s => s.file === file)) { S.scripts = S.scripts.filter(s => s.file !== file); saveScripts(); }
+      const was = onChart(file, b.dataset.n);
+      if (was) { S.scripts = S.scripts.filter(s => s !== was); saveScripts(); }
       else { const j = await api(`/api/${b.dataset.src === 'my:' ? 'scripts' : 'library'}/file?f=${encodeURIComponent(b.dataset.f)}`); addScript({ name: b.dataset.n, code: j.code, file }); }
       draw(); runAll();
     } catch (err) { chartMsg(err.message); b.disabled = false; }
@@ -210,23 +256,27 @@ function onEvent(ev, target) {
   else if (ev.type === 'chart') setChart(ev.symbol, ev.interval);
   else if (ev.type === 'preview' || ev.type === 'script') {
     const s = { name: ev.name || 'Script', code: ev.code, file: ev.file ? 'my:' + ev.file : '' };
-    if (target.name && target.name !== s.name) S.scripts = S.scripts.filter(x => x.name !== target.name); // Panda renamed its own script
-    target.name = s.name; addScript(s); runAll();
+    target.id = addScript(s, target.id).id; runAll();
     if (ev.type === 'script') scriptCard(s.name, ev.file);
   }
   else if (ev.type === 'watch' && ev.watch) card('Сигнал Watch включён', `${ev.watch.name} · ${ev.watch.symbol} ${ev.watch.interval}`, ['Открыть сигналы', () => tab('sig')]);
-  else if (ev.type === 'draw') add('note', 'Рисунки Panda видны только на ПК.');
+  else if (ev.type === 'draw') card('Рисунки на графике', '', ['Показать на графике', () => tab('chart')]);
   else if (ev.type === 'error') add('err', '⚠ ' + esc(ev.text));
   else if (CHECK[ev.type]) checkCard(ev.type, ev.report || ev.test || ev.research || ev.video || {});
 }
-function checkCard(k, x) {
-  const t = verdict(x.verdict) || x.goal || x.title || '';
-  if (k === 'research' && msgs.querySelector(`[data-rs="${CSS.escape(String(x.id))}"]`)) return; // comes again on every step
-  const el = card(T(CHECK[k]), [t, 'Полный отчёт на ПК'].map(T).filter(Boolean).join(' · ')); if (k === 'research') el.dataset.rs = x.id;
+// k = kind, x = the full result (live) or the stored summary (stored = an event of a past chat)
+function checkCard(k, x, stored) {
+  const V = window.QLValidate, J = window.QLJournal;
+  if (k === 'research' && !stored) { const c = V.researchCard(x); if (!c.isConnected) put(c); return; } // comes again on every step
+  const el = stored ? (k === 'validation' ? J.validationCard(x) : k === 'research' ? J.researchCard(x) : null)
+    : k === 'validation' ? V.chatCard(x) : k === 'repaint' ? window.QLRepaint.chatCard(x) : k === 'forward' ? window.QLForward.chatCard(x) : null;
+  if (el) return put(el);
+  if (k === 'crosscheck' || k === 'examples') return put(window.QLCards[k](x));
+  card(T(CHECK[k]), T(verdict(x.verdict) || x.goal || x.title || ''));
 }
 function scriptCard(name, file) {
   card(name, 'Скрипт сохранён на ПК', ['Показать на графике', async () => {
-    try { if (file && !S.scripts.some(s => s.name === name)) { const j = await api('/api/scripts/file?f=' + encodeURIComponent(file)); addScript({ name, code: j.code, file: 'my:' + file }); runAll(); } tab('chart'); }
+    try { if (file && !onChart('my:' + file, name)) { const j = await api('/api/scripts/file?f=' + encodeURIComponent(file)); addScript({ name, code: j.code, file: 'my:' + file }); runAll(); } tab('chart'); }
     catch (e) { add('err', '⚠ ' + esc(e.message)); }
   }]);
 }
@@ -234,11 +284,11 @@ async function send(text) {
   text = String(text || '').trim(); if (!text || S.busy) return;
   msgs.querySelector('.hello')?.remove(); $('prompt').value = ''; grow();
   add('user', esc(text)); setBusy(true); status('Думаю'); msgs.scrollTop = msgs.scrollHeight;
-  const sid = S.session, active = S.scripts.at(-1), target = { name: null }, ctrl = S.turn = new AbortController(); let ended = false, got = false;
+  const sid = S.session, active = S.scripts.filter(s => s.visible).at(-1), target = { id: null }, ctrl = S.turn = new AbortController(); let ended = false, got = false;
   try {
     const r = await fetch('/api/chat', { method: 'POST', signal: ctrl.signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({
       sessionId: sid, text, lang: (window.QLI18n && window.QLI18n.lang) || 'ru', symbol: S.symbol, interval: S.interval, limit: 1000,
-      activeScript: active ? { name: active.name, code: active.code } : null, chartState: { scripts: S.scripts.map(s => ({ name: s.name, visible: true })), drawings: [] } }) });
+      activeScript: active ? { name: active.name, code: active.code } : null, sharedDraw: true, chartState: { scripts: S.scripts.map(s => ({ name: s.name, visible: s.visible })), drawings: DR() ? DR().list().slice(0, 60) : [] } }) });
     if (r.status === 401) { setBusy(false); return showLogin(); }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
@@ -278,7 +328,7 @@ function restore(events) {
   const top = msgs.scrollTop, end = atEnd() || !msgs.children.length; msgs.innerHTML = '';
   for (const e of events) {
     if (e.k === 'user') add('user', esc(e.text)); else if (e.k === 'ai') add('ai', md(e.text)); else if (e.k === 'error') add('err', '⚠ ' + esc(e.text));
-    else if (e.k === 'script' && e.name) scriptCard(e.name, e.file); else if (CHECK[e.k]) checkCard(e.k, e);
+    else if (e.k === 'script' && e.name) scriptCard(e.name, e.file); else if (CHECK[e.k]) checkCard(e.k, e, true);
   }
   msgs.scrollTop = end ? msgs.scrollHeight : top;
 }
@@ -356,7 +406,7 @@ function tab(t) {
   document.querySelectorAll('.nav [data-tab]').forEach(b => { b.classList.toggle('on', b.dataset.tab === t); b.setAttribute('aria-current', b.dataset.tab === t ? 'page' : 'false'); });
   if (t === 'panda') { $('pandaDot').classList.add('hidden'); msgs.scrollTop = msgs.scrollHeight; }
   if (t === 'sig') loadSignals();
-  if (t === 'chart') R.requestDraw();
+  if (t === 'chart') { R.requestDraw(); redrawTools(); }
 }
 document.querySelector('.nav').onclick = e => { const b = e.target.closest('[data-tab]'); if (b) tab(b.dataset.tab); };
 const vv = window.visualViewport;
@@ -372,7 +422,8 @@ async function enter() { // signed in and the PC answers
   if (!S.symbol) {
     await loadSymbols(); const g = S.symbols.find(s => /^XAUUSD/i.test(s.name)); S.symbol = g ? g.name.toUpperCase() : 'BTCUSDT'; store.set('symbol', S.symbol);
   }
-  S.in = true; $('app').classList.remove('hidden'); tab(store.get('tab', 'chart'));
+  await pullShared();
+  S.in = true; $('app').classList.remove('hidden'); tab(store.get('tab', 'chart')); paintTools(store.get('tools', false));
   saveScripts(); applyTables(); paintPrice(); loadChart(); loadSignals(); follow(S.session);
 }
 let hiddenAt = 0;

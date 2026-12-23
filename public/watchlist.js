@@ -11,7 +11,8 @@
   const LEGACY = { above: 'cross_up', below: 'cross_down' };
   let list = store.get('ql.watchlist', null);
   if (!Array.isArray(list) || !list.length) list = [...new Set([S.symbol, 'XAUUSD', 'BTCUSDT', 'ETHUSDT'].filter(Boolean))];
-  const saveList = () => store.set('ql.watchlist', list);
+  const saveList = () => { store.set('ql.watchlist', list); if (window.QLShared) window.QLShared.touch('watchlist'); };
+  window.addEventListener('ql:watchlist', () => { list = store.get('ql.watchlist', []) || []; if (visible() && !form) { render(); loadQuotes().then(render); } }); // changed on the phone
   let quotes = {}, alerts = [], tgOn = false, body = null, form = null;
   const fmtP = (q, v = q && q.price) => (Number.isFinite(v) ? (+v).toFixed(q && Number.isFinite(q.digits) ? q.digits : v >= 1000 ? 2 : v >= 10 ? 3 : 5) : '—');
 

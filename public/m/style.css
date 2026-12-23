@@ -1,7 +1,7 @@
 /* Pandich Lab on the phone (390 px first). Colours follow public/style.css. */
 @font-face{font-family:'Inter';font-weight:100 900;font-display:swap;src:url(/fonts/inter-cyrillic-wght-normal.woff2) format('woff2');unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
 @font-face{font-family:'Inter';font-weight:100 900;font-display:swap;src:url(/fonts/inter-latin-wght-normal.woff2) format('woff2')}
-:root{--bg:#0D0F12;--panel:#14171C;--panel2:#1B1F26;--panel3:#232830;--line:#262B34;--text:#E8EAED;--muted:#9AA1AC;--acc:#F0B429;--acc-ink:#1A1300;--green:#26a69a;--red:#ef5350;--bad:#ff8a87;color-scheme:dark;
+:root{--bg:#0D0F12;--panel:#14171C;--panel2:#1B1F26;--panel3:#232830;--line:#262B34;--text:#E8EAED;--muted:#9AA1AC;--line2:#343B47;--sunk:#0A0C0F;--faint:#6F7785;--acc-bg:rgba(240,180,41,.16);--acc-tx:#F0B429;--acc:#F0B429;--acc-ink:#1A1300;--green:#26a69a;--red:#ef5350;--bad:#ff8a87;color-scheme:dark;
   --st:env(safe-area-inset-top,0px);--sb:env(safe-area-inset-bottom,0px);--sl:env(safe-area-inset-left,0px);--sr:env(safe-area-inset-right,0px)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:var(--bg);color:var(--text);font:16px/1.45 'Inter',-apple-system,system-ui,sans-serif;-webkit-text-size-adjust:100%}
@@ -49,6 +49,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .row small{display:block;color:var(--muted);font-size:13px;overflow-wrap:anywhere}.row time{flex:none;color:var(--muted);font-size:13px}button.row{width:100%;text-align:left}
 .sw{flex:none;position:relative;width:51px;height:31px;border-radius:16px;background:var(--panel3);transition:background .15s}.sw::after{content:'';position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#fff;transition:transform .15s}
 .sw[aria-checked=true]{background:var(--green)}.sw[aria-checked=true]::after{transform:translateX(20px)}
+.row .go{flex:1;min-width:0;min-height:44px;text-align:left}.star{flex:none;width:44px;height:44px;font-size:22px;color:var(--muted)}.star[aria-checked=true]{color:var(--acc)}
 .del{flex:none;min-width:44px;height:44px;color:var(--muted);font-size:14px}.del.arm{color:var(--bad)}
 .empty{color:var(--muted);font-size:15px;padding:8px 0}
 /* sheets, full-screen states */
@@ -65,3 +66,21 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .off-ic{font-size:48px;line-height:1;color:var(--muted)}
 #loginForm{display:flex;flex-direction:column;gap:12px;width:100%;max-width:280px}#code{height:60px;border:1px solid var(--line);border-radius:14px;background:var(--panel);text-align:center;font-size:28px;font-weight:600;letter-spacing:.2em;font-variant-numeric:tabular-nums;outline:none}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* drawing tools: a strip above the chart, everything else opens from the bottom */
+#drawBtn[aria-pressed=true]{color:var(--acc)}
+.dtools{flex:none;display:flex;align-items:center;gap:2px;overflow-x:auto;overscroll-behavior:contain;scrollbar-width:none;padding:0 8px 4px;border-top:1px solid var(--line)}
+.dtools .dbtn{flex:none;width:44px;height:44px}.dtools .dgrp{position:static;flex:none;display:flex}.dtools .dgrp .dbtn.dmore{position:static;width:40px;margin-left:-8px}.dtools .dbtn.dmore svg{width:9px;height:9px}
+.dtools .dsep{flex:none;width:1px;height:24px;margin:0 4px;background:var(--line)}
+#chart{touch-action:none}
+.dfly{position:fixed;left:0;right:0;top:auto!important;bottom:0;width:auto;max-height:60vh;z-index:25;border-radius:18px 18px 0 0;padding-bottom:var(--sb)}
+.dfly-search input{font-size:16px;height:40px}.dfly-i{min-height:46px;font-size:15px}
+.dprops{top:auto;bottom:34px;left:8px;right:8px;transform:none;max-width:none;overflow-x:auto;gap:8px;padding:4px 8px;border-radius:12px}
+.dprops>*{flex:none;order:3}.dprops .dp-name{order:0}.dprops .dp-del{order:1}.dprops .dp-cfg{order:2}.dprops .dp-btn{width:44px;height:44px;display:grid;place-items:center}.dprops select,.dprops .dp-text{height:40px;font-size:16px}.dprops input[type=color]{width:40px;height:36px}.dprops .dp-chk{min-height:40px;display:inline-flex;align-items:center}
+/* report windows from the PC */
+.ind-ov{position:fixed;inset:0;z-index:40;padding:var(--st) 0 0}
+.ind-dlg,.vd-dlg{width:100%!important;max-width:none!important;height:100%;max-height:none!important;border:0;border-radius:0;display:flex;flex-direction:column}
+.ind-b{flex:1;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch}.ind-f{flex-wrap:wrap;padding-bottom:calc(10px + var(--sb))}.ind-btn,.st-chatbtn{min-height:44px;font-size:15px}.ind-x{min-width:44px;height:44px;font-size:18px}
+.ind-b table{display:block;overflow-x:auto;max-width:100%}.ind-b input,.ind-b select,.dset input,.dset select,.dset textarea{font-size:16px}
+.vd-card,.xc-card{margin:0 0 14px}.vd-card{overflow-x:auto}
+.dset-btn,.dset-tabs button,.dset-x{min-height:42px}.dset-x{min-width:42px;font-size:15px}.dset-f{padding-bottom:12px}
