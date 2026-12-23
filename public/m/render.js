@@ -331,7 +331,9 @@ function renderTables() {
       }).join('') + '</tr>').join('');
       const pos = String(t.position || 'top_right').replace(/^position[._]/, '');
       host.appendChild(el);
-      const W = el.offsetWidth, H = el.offsetHeight;
+      const k = Math.max(0.6, Math.min(1, (pw - 16) / el.offsetWidth, ph * 0.6 / el.offsetHeight)); // a table made for a PC screen: smaller, inside the chart
+      if (k < 1) { el.style.transformOrigin = '0 0'; el.style.transform = `scale(${k})`; }
+      const W = el.offsetWidth * k, H = el.offsetHeight * k;
       el.style.left = (pos.endsWith('left') ? 8 : pos.endsWith('center') ? (pw - W) / 2 : pw - W - 8) + 'px';
       el.style.top = (pos.startsWith('top') ? 30 : pos.startsWith('middle') ? (ph - H) / 2 : ph - H - 8) + 'px';
     }

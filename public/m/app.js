@@ -206,7 +206,7 @@ $('indBtn').onclick = async () => {
   if (!box.querySelector('.empty')) return;
   const seen = new Set(); mine = mine.filter(x => !seen.has(x.name) && seen.add(x.name)).slice(0, 40);
   const draw = () => {
-    const row = (x, src) => { const on = !!onChart(src + x.file, x.name); return `<button class="row" role="switch" aria-checked="${on}" data-src="${src}" data-f="${esc(x.file)}" data-n="${esc(x.name)}"><div><b>${esc(x.name)}</b>${x.desc ? `<small>${esc(x.desc)}</small>` : ''}</div><span class="sw" aria-checked="${on}"></span></button>`; };
+    const row = (x, src) => { const c = onChart(src + x.file, x.name), on = !!(c && c.visible); return `<button class="row" role="switch" aria-checked="${on}" data-src="${src}" data-f="${esc(x.file)}" data-n="${esc(x.name)}"><div><b>${esc(x.name)}</b>${x.desc ? `<small>${esc(x.desc)}</small>` : ''}</div><span class="sw" aria-checked="${on}"></span></button>`; };
     const h = `<div class="lb"><span>Таблицы скриптов на графике</span><button class="sw" id="tblSw" role="switch" aria-label="Таблицы скриптов на графике" aria-checked="${store.get('tables', true)}"></button></div>
       ${S.scripts.length ? `<div class="h">На графике</div>${S.scripts.map(s => `<div class="row"><div><b data-noi18n>${esc(s.name)}</b>${s.error ? `<small data-noi18n>${esc(s.error)}</small>` : ''}</div><button class="sw" role="switch" aria-label="Показать на графике" aria-checked="${s.visible}" data-eye="${esc(s.id)}"></button><button class="del" data-rm="${esc(s.id)}">Убрать</button></div>`).join('')}` : ''}
       ${mine.length ? `<div class="h">Мои скрипты</div><div data-noi18n>${mine.map(x => row(x, 'my:')).join('')}</div>` : ''}<div class="h">Встроенные</div>${lib.map(x => row(x, 'lib:')).join('')}`;
@@ -222,7 +222,8 @@ $('indBtn').onclick = async () => {
     if (!b || b.disabled) return; b.disabled = true; const file = b.dataset.src + b.dataset.f;
     try {
       const was = onChart(file, b.dataset.n);
-      if (was) { S.scripts = S.scripts.filter(s => s !== was); saveScripts(); }
+      if (was && !was.visible) { was.visible = true; saveScripts(); } // on the chart but hidden: the switch shows it
+      else if (was) { S.scripts = S.scripts.filter(s => s !== was); saveScripts(); }
       else { const j = await api(`/api/${b.dataset.src === 'my:' ? 'scripts' : 'library'}/file?f=${encodeURIComponent(b.dataset.f)}`); addScript({ name: b.dataset.n, code: j.code, file }); }
       draw(); runAll();
     } catch (err) { chartMsg(err.message); b.disabled = false; }
