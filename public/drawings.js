@@ -667,7 +667,7 @@ let stayInMode = false;
 function onDown(e) {
   if (e.button !== 0 || e.isPrimary === false) return;
   if ((e.target.closest && e.target.closest('.rp-ui')) || wrap.classList.contains('rp-picking')) return; // replay bar / start picker
-  if (props.contains(e.target)) return; // the drawing's own toolbar lies over the chart: its buttons are not taps on the chart
+  if (props.contains(e.target) || e.target.closest('.legend button,.plus')) return; // the drawing's own toolbar lies over the chart: its buttons are not taps on the chart
   const xy = localXY(e); if (!inPane(xy)) return;
   if (D.tool) {
     e.preventDefault(); e.stopPropagation();

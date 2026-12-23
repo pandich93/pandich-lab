@@ -3562,6 +3562,7 @@ const STATIC = {
   '/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
   '/sync.js': ['public/sync.js', 'text/javascript; charset=utf-8'],
   '/cards.js': ['public/cards.js', 'text/javascript; charset=utf-8'],
+  '/inputs.js': ['public/inputs.js', 'text/javascript; charset=utf-8'],
   '/drawings.js': ['public/drawings.js', 'text/javascript; charset=utf-8'],
   '/panels.js': ['public/panels.js', 'text/javascript; charset=utf-8'],
   '/chartui.js': ['public/chartui.js', 'text/javascript; charset=utf-8'],

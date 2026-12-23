@@ -25,9 +25,14 @@ Lost the phone? Settings → iPhone → Disconnect next to it.
 
 - **The pencil** opens the same tools as on the PC: lines, Fibonacci, Gann, patterns, shapes, positions, volume profile, VWAP. The triangle next to a tool shows its whole group.
 - Draw by tapping the points or with one stroke of the finger. Tap a drawing to select it; a selected one can be moved, changed and deleted.
-- **ƒ** adds, hides and removes indicators. Their inputs and colours are set on the PC.
+- **ƒ** adds indicators. **An indicator's name on the chart** opens its menu: settings, code, hide, change with Panda, checks, remove.
+- **Settings** open under the chart: inputs, colours and line widths change at once, Cancel puts everything back.
+- **The Pine editor** (the indicator's menu → Code, or ƒ → Write your own in the editor): coloured code, function suggestions and a row of symbols above the keyboard, a jump to the line with an error. Save adds a new file to My scripts on the PC, earlier versions stay. Unfinished code is not lost.
+- **⋯** next to the timeframes: other timeframes, chart type, price scale.
+- **A long press** shows the bar's prices and **＋**: an alert, a line or a question to Panda at that price.
+- In the chat **＋** attaches a chart snapshot or a photo.
 - The phone and the PC keep their own symbol and timeframe: one does not switch the other.
-- The Desk, auto-search, Replay, the Pine editor, multi-chart and chart types stay on the PC.
+- The Desk, auto-search, Replay and multi-chart stay on the PC.
 
 ## Telegram
 
@@ -50,6 +55,6 @@ The bot sends Watch signals and price alerts and answers `/status` only in a pri
 ## Security
 
 - The main server still listens on `127.0.0.1` only. The phone uses a separate port that is off by default.
-- The port answers only devices of the same private subnet. The phone can reach the chart, drawings, indicators, chat, strategy checks and signals. Settings, installers, the Desk and server control are closed.
+- The port answers only devices of the same private subnet. The phone can reach the chart, drawings, indicators, chat, strategy checks and signals, and can save Pine scripts as new files. Settings, installers, the Desk and server control are closed.
 - Do not forward port 3790 on the router.
 - The connection inside the home network is not encrypted (`http`), so turn access on only in a network you trust.

@@ -16,9 +16,9 @@ const COOKIE = 'ql_m';
 const VIRTUAL = /vethernet|virtualbox|vmware|hyper-v|wsl|docker|br-|veth|loopback|tailscale|zerotier|wireguard|tap|tun/i;
 
 // what a signed-in phone may call on the main server; everything else is 404
-const GET_OK = [/^\/api\/(config|version|klines|stream|quote|quotes|symbols|alerts|journal|library|library\/file|scripts|scripts\/file|shared|research|forward|validate\/defaults)$/,
+const GET_OK = [/^\/api\/(config|version|klines|stream|quote|quotes|symbols|alerts|journal|library|library\/file|scripts|scripts\/file|shared|research|forward|validate\/defaults|pine\/meta)$/,
   /^\/api\/(journal|journal\/report|research|forward|validate\/job|repaint\/job)\/[\w-]+$/, /^\/api\/research\/[\w-]+\/report\/[\w-]+$/];
-const POST_OK = [/^\/api\/(run|chat|reset)$/, /^\/api\/alerts\/(save|delete|toggle)$/, /^\/api\/watch\/toggle$/, /^\/api\/shared$/, /^\/api\/(validate|repaint)(\/cancel)?$/, /^\/api\/forward\/(start|[\w-]+\/(stop|resume|telegram|delete))$/];
+const POST_OK = [/^\/api\/(run|chat|reset)$/, /^\/api\/alerts\/(save|delete|toggle)$/, /^\/api\/watch\/toggle$/, /^\/api\/(shared|scripts\/save)$/, /^\/api\/(validate|repaint)(\/cancel)?$/, /^\/api\/forward\/(start|[\w-]+\/(stop|resume|telegram|delete))$/];
 export const routeAllowed = (method, p) => (method === 'GET' ? GET_OK : method === 'POST' ? POST_OK : []).some(re => re.test(p));
 
 const ip4 = s => String(s || '').replace(/^::ffff:/i, '');
@@ -63,12 +63,13 @@ const STATIC = {
   '/': [M + 'index.html', 'text/html; charset=utf-8'],
   '/m/app.js': [M + 'app.js', 'text/javascript; charset=utf-8'],
   '/m/render.js': [M + 'render.js', 'text/javascript; charset=utf-8'],
+  '/m/pine.js': [M + 'pine.js', 'text/javascript; charset=utf-8'],
   '/m/style.css': [M + 'style.css', 'text/css; charset=utf-8'],
   '/m/manifest.webmanifest': [M + 'manifest.webmanifest', 'application/manifest+json'],
   '/m/icon-180.png': [M + 'icon-180.png', 'image/png'],
   '/m/icon-512.png': [M + 'icon-512.png', 'image/png'],
   '/sw.js': [M + 'sw.js', 'text/javascript; charset=utf-8'],
-  ...Object.fromEntries(['sync', 'cards', 'drawings', 'validate', 'repaint', 'forward', 'journal'].map(f => [`/${f}.js`, [`public/${f}.js`, 'text/javascript; charset=utf-8']])), // the same files as on the PC
+  ...Object.fromEntries(['sync', 'cards', 'inputs', 'drawings', 'validate', 'repaint', 'forward', 'journal'].map(f => [`/${f}.js`, [`public/${f}.js`, 'text/javascript; charset=utf-8']])), // the same files as on the PC
   '/i18n.js': ['public/i18n.js', 'text/javascript; charset=utf-8'],
   '/i18n-dict.js': ['public/i18n-dict.js', 'text/javascript; charset=utf-8'],
   '/vendor/lwc.js': ['node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js', 'text/javascript; charset=utf-8'],

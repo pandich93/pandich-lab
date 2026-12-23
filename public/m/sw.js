@@ -1,7 +1,7 @@
 // Keeps the page shell so the icon opens to «ПК не в сети» when the PC is off. Browsers run it over HTTPS only
 // (plain http in the home network has no service worker); quotes, chats and signals are never cached.
-const CACHE = 'ql-m-2';
-const SHELL = ['/', '/m/app.js', '/m/render.js', '/m/style.css', '/m/shared.css', '/sync.js', '/cards.js', '/drawings.js', '/validate.js', '/repaint.js', '/forward.js', '/journal.js', '/i18n.js', '/i18n-dict.js', '/vendor/lwc.js', '/m/icon-180.png', '/fonts/inter-latin-wght-normal.woff2', '/fonts/inter-cyrillic-wght-normal.woff2'];
+const CACHE = 'ql-m-3';
+const SHELL = ['/', '/m/app.js', '/m/render.js', '/m/pine.js', '/inputs.js', '/m/style.css', '/m/shared.css', '/sync.js', '/cards.js', '/drawings.js', '/validate.js', '/repaint.js', '/forward.js', '/journal.js', '/i18n.js', '/i18n-dict.js', '/vendor/lwc.js', '/m/icon-180.png', '/fonts/inter-latin-wght-normal.woff2', '/fonts/inter-cyrillic-wght-normal.woff2'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== CACHE).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

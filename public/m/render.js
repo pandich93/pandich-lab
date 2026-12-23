@@ -335,13 +335,46 @@ function renderTables() {
       if (k < 1) { el.style.transformOrigin = '0 0'; el.style.transform = `scale(${k})`; }
       const W = el.offsetWidth * k, H = el.offsetHeight * k;
       el.style.left = (pos.endsWith('left') ? 8 : pos.endsWith('center') ? (pw - W) / 2 : pw - W - 8) + 'px';
-      el.style.top = (pos.startsWith('top') ? 30 : pos.startsWith('middle') ? (ph - H) / 2 : ph - H - 8) + 'px';
+      el.style.top = (pos.startsWith('top') ? Math.max(30, (document.getElementById('legend') || {}).offsetHeight + 14 || 0) : pos.startsWith('middle') ? (ph - H) / 2 : ph - H - 8) + 'px';
     }
   }
 }
 
-// ───────── legend ─────────
-return { render, requestDraw, renderTables };
+// ───────── the price itself: chart types and barcolor(), as on the PC ─────────
+const UP = '#26a69a', DN = '#ef5350', STYLE = { upColor: UP, downColor: DN, borderVisible: true, wickVisible: true, lastValueVisible: true, priceLineVisible: true };
+let view = null, viewType = null;
+function heikin(bars) {
+  let po = null, pc = null;
+  return bars.map(b => { const c = (b.open + b.high + b.low + b.close) / 4, o = po === null ? (b.open + b.close) / 2 : (po + pc) / 2; po = o; pc = c; return { time: b.time, open: o, high: Math.max(b.high, o, c), low: Math.min(b.low, o, c), close: c }; });
+}
+const ohlc = b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close });
+const point = b => (viewType === 'bars' ? ohlc(b) : viewType === 'columns' ? { time: b.time, value: b.close, color: b.close >= b.open ? 'rgba(38,166,154,.75)' : 'rgba(239,83,80,.75)' } : { time: b.time, value: b.close });
+const VIEWS = {
+  bars: () => chart.addSeries(LWC.BarSeries, { upColor: UP, downColor: DN, thinBars: false }, 0),
+  line: () => chart.addSeries(LWC.LineSeries, { color: '#2962ff', lineWidth: 2 }, 0),
+  step: () => chart.addSeries(LWC.LineSeries, { color: '#2962ff', lineWidth: 2, lineType: LWC.LineType.WithSteps }, 0),
+  area: () => chart.addSeries(LWC.AreaSeries, { lineColor: '#2962ff', topColor: 'rgba(41,98,255,.35)', bottomColor: 'rgba(41,98,255,.02)', lineWidth: 2 }, 0),
+  columns: () => chart.addSeries(LWC.HistogramSeries, {}, 0),
+};
+function renderBars() {
+  const t = S.chartType, own = VIEWS[t];
+  if (view && viewType !== t) { try { chart.removeSeries(view); } catch { /* gone */ } view = null; viewType = null; }
+  if (!own) {
+    candles.applyOptions(t === 'hollow' ? { ...STYLE, upColor: 'rgba(0,0,0,0)' } : STYLE);
+    const bc = new Map(); for (const s of S.scripts) if (s.visible && s.result) for (const b of s.result.barcolors || []) bc.set(b.t, b.c);
+    candles.setData((t === 'ha' ? heikin(S.bars) : S.bars.map(ohlc)).map(b => { const c = bc.get(b.time); return c ? { ...b, color: c, borderColor: c, wickColor: c } : b; }));
+    return;
+  }
+  candles.applyOptions({ upColor: 'rgba(0,0,0,0)', downColor: 'rgba(0,0,0,0)', borderVisible: false, wickVisible: false, lastValueVisible: false, priceLineVisible: false });
+  candles.setData(S.bars.map(ohlc)); viewType = t; view ||= own();
+  if (t === 'columns' && S.bars.length) view.applyOptions({ base: Math.min(...S.bars.map(b => b.low)) });
+  view.setData(S.bars.map(point));
+}
+function updateBar(b) {
+  candles.update(S.chartType === 'ha' ? heikin(S.bars.slice(-300)).at(-1) : ohlc(b));
+  if (view) view.update(point(b));
+}
+return { render: () => { renderBars(); render(); }, renderBars, updateBar, requestDraw, renderTables };
 }
 window.QLRender = { esc, md, fmt, createRenderer };
 })();

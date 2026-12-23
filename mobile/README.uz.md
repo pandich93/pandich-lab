@@ -23,9 +23,14 @@ Telefonda grafik, Panda bilan chat va signallar ko'rinadi. Grafik kompyuter bila
 
 - **Qalam** kompyuterdagi barcha asboblarni ochadi: chiziqlar, Fibonachchi, Gann, patternlar, shakllar, pozitsiyalar, hajm profili, VWAP.
 - Nuqtalarga tegib yoki barmoqni bir marta yurgizib chizing. Chizmani tanlash uchun unga teging; tanlanganini surish, o'zgartirish va o'chirish mumkin.
-- **ƒ** indikatorlarni qo'shadi, yashiradi va olib tashlaydi. Parametrlari va ranglari kompyuterda sozlanadi.
+- **ƒ** indikator qo'shadi. **Grafikdagi indikator nomi** uning menyusini ochadi: sozlamalar, kod, yashirish, Panda bilan o'zgartirish, tekshiruvlar, olib tashlash.
+- **Sozlamalar** grafik ostida ochiladi: parametrlar, ranglar va chiziq qalinligi darhol o'zgaradi, «Bekor qilish» avvalgi holatni qaytaradi.
+- **Pine-muharrir** (indikator menyusi → «Kod» yoki ƒ → «Muharrirda o'zingiznikini yozing»): rangli kod, funksiya takliflari, klaviatura ustida belgilar qatori, xato qatoriga o'tish. «Saqlash» kompyuterdagi «Mening skriptlarim»ga yangi fayl qo'shadi, oldingi versiyalar qoladi.
+- **⋯** taymfreymlar yonida: boshqa taymfreymlar, grafik turi, narx shkalasi.
+- **Uzoq bosish** bar narxlarini va **＋** tugmasini ko'rsatadi: shu narxda alert, chiziq yoki Pandaga savol.
+- Chatdagi **＋** grafik surati yoki fotoni biriktiradi.
 - Simvol va taymfreym har bir qurilmada alohida.
-- Desk, avtoqidiruv, Replay, Pine-muharrir, multi-grafik va grafik turlari faqat kompyuterda.
+- Desk, avtoqidiruv, Replay va multi-grafik faqat kompyuterda.
 
 ## Xavfsizlik
 

@@ -17,7 +17,7 @@ const ok = (cond, what) => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${what}`); 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // 1. files the packaged server and Panda need (a missing one broke a real release before: "Cannot find package 'pinets'")
-for (const f of ['server.mjs', 'validate.mjs', 'repaint.mjs', 'forward.mjs', 'search.mjs', 'desk.mjs', 'history.mjs', 'lzma.mjs', 'mobile.mjs', 'tgbot.mjs', 'shared.mjs', 'public/sync.js', 'mobile/setup-windows.ps1', 'public/m/index.html', 'public/m/app.js', 'public/index.html', 'public/app.js', 'public/shell.js', 'public/fonts/inter-latin-wght-normal.woff2',
+for (const f of ['server.mjs', 'validate.mjs', 'repaint.mjs', 'forward.mjs', 'search.mjs', 'desk.mjs', 'history.mjs', 'lzma.mjs', 'mobile.mjs', 'tgbot.mjs', 'shared.mjs', 'public/sync.js', 'public/inputs.js', 'public/m/pine.js', 'mobile/setup-windows.ps1', 'public/m/index.html', 'public/m/app.js', 'public/index.html', 'public/app.js', 'public/shell.js', 'public/fonts/inter-latin-wght-normal.woff2',
   'agent/system.md', 'agent/video.md', 'agent/research.md', 'agent/autosearch.md', 'agent/ql.mjs', 'agent/commands.mjs', 'library', 'node_modules/pinets/package.json']) {
   ok(fs.existsSync(path.join(SERVER_DIR, f)), `file ${f}`);
 }

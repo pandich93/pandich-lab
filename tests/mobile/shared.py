@@ -84,7 +84,7 @@ async def main():
         await pg.click('[data-eye="s1"]'); await until(pc, "window.QLApp.S.scripts.find(s => s.id === 's1').visible")
         await pc.evaluate("(() => { const s = window.QLApp.S.scripts.find(s => s.id === 's1'); s.inputs = { n: 5 }; s.style = { E: { color: '#ff00ff', width: 4 } }; window.QLApp.saveScripts(); })()")
         check("settings and colours from the PC reach the phone", await until(pg, "(s => s.inputs.n === 5 && s.style.E.width === 4 && !!s.result)(window.QLApp.S.scripts.find(s => s.id === 's1'))"))
-        await pg.locator('.row', has_text='Phone ATR').locator('[data-rm]').click(); check('an indicator removed on the phone is removed on the PC', await until(pc, f"{names} === 'EMA PC'")); await pg.click('[data-x]')
+        await pg.locator('.row', has_text='Phone ATR').locator('[data-menu]').click(); await pg.click('[data-a="del"]'); check('an indicator removed on the phone is removed on the PC', await until(pc, f"{names} === 'EMA PC'"))
         # a hidden script: its switch in the list is off and one tap shows it again
         await pg.click('#indBtn'); await pg.wait_for_selector('[data-src="lib:"]'); row = pg.locator('[data-src="lib:"]').first; nm = await row.get_attribute('data-n'); lib = pg.locator(f'[data-src="lib:"][data-n="{nm}"]'); mine_ = f"window.QLApp.S.scripts.find(s => s.name === {json.dumps(nm)})"
         await lib.tap(); await until(pg, f"!!{mine_}"); await pg.locator('.row:not([data-src])', has_text=nm).locator('[data-eye]').tap(); off = await lib.get_attribute('aria-checked') == 'false'; await lib.tap()

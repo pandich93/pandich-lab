@@ -7,11 +7,14 @@
 - **Pandich Lab на iPhone.** График, чат с Panda и сигналы открываются на телефоне в домашней сети. Включается в «Настройки» → «iPhone», вход по одноразовому коду, на телефоне добавляется иконка на экран «Домой». Всё считает ваш компьютер: он должен быть включён, а Pandich Lab запущен. По умолчанию доступ выключен. [Как настроить](https://github.com/pandich93/pandich-lab/blob/main/mobile/README.ru.md).
 - **Один график на ПК и телефоне.** Рисунки, индикаторы с настройками и список символов общие: нарисовали линию на телефоне, она сразу на ПК, и наоборот. Уровни, которые отмечает Panda, тоже видны на обоих. Символ и таймфрейм у каждого устройства свои.
 - **Все инструменты рисования на телефоне:** Фибоначчи, линии, каналы, вилы, Ганн, паттерны, позиции, профиль объёма, VWAP. Рисовать можно касаниями или одним движением пальца.
+- **Индикаторы на телефоне:** имя на графике открывает настройки, код, проверки и правку с Panda. Параметры и цвета меняются прямо под графиком.
+- **Pine-редактор на телефоне:** подсветка, подсказки функций, переход к строке с ошибкой, сохранение на ПК.
+- **График на телефоне:** все таймфреймы, типы графика, логарифмическая шкала. Долгое нажатие ставит алерт или линию на выбранной цене. В чат Panda можно прикрепить снимок графика или фото.
 - **Отчёты проверок** стратегий открываются на телефоне целиком.
 - **Telegram-бот отвечает на `/status`:** что сейчас работает на ПК. Только вам и только в личном чате.
-- Что пока только на ПК: Деск, автопоиск, Replay, Pine-редактор, мульти-график. Вне дома работает только Telegram. Если ПК выключен, иконка на iPhone покажет ошибку Safari.
+- Что пока только на ПК: Деск, автопоиск, Replay, мульти-график. Вне дома работает только Telegram. Если ПК выключен, иконка на iPhone покажет ошибку Safari.
 
-English: Pandich Lab on your iPhone — the chart, Panda and signals in your home network (Settings → iPhone, one-time code, off by default; the PC must be on). One chart for both devices: drawings, indicators with their settings and the watchlist sync both ways, including levels marked by Panda; symbol and timeframe stay separate. All drawing tools work with a finger, full validation reports open on the phone, and the Telegram bot answers `/status` to its owner. The Desk, auto-search, Replay, the Pine editor and multi-chart stay on the PC. [Setup guide](https://github.com/pandich93/pandich-lab/blob/main/mobile/README.md).
+English: Pandich Lab on your iPhone — the chart, Panda and signals in your home network (Settings → iPhone, one-time code, off by default; the PC must be on). One chart for both devices: drawings, indicators with their settings and the watchlist sync both ways, including levels marked by Panda; symbol and timeframe stay separate. All drawing tools work with a finger; indicators have settings with live preview, a Pine editor, checks and Panda edits right on the phone; all timeframes, chart types and alerts at a price by a long press. Full validation reports open on the phone, and the Telegram bot answers `/status` to its owner. The Desk, auto-search, Replay and multi-chart stay on the PC. [Setup guide](https://github.com/pandich93/pandich-lab/blob/main/mobile/README.md).
 
 ## 0.2.46
 

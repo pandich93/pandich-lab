@@ -14,7 +14,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const nets = [{ address: '192.168.1.5', netmask: '255.255.255.0' }];
 ok('same subnet allowed, other private and public addresses refused', clientAllowed('::ffff:192.168.1.77', nets) && clientAllowed('127.0.0.1', nets) && !clientAllowed('192.168.2.7', nets) && !clientAllowed('10.0.0.3', nets) && !clientAllowed('8.8.8.8', nets));
 ok('a public address stays refused even in the PC\'s own subnet', !isPrivate('203.0.113.9') && !clientAllowed('203.0.113.9', [{ address: '203.0.113.5', netmask: '255.255.255.0' }]));
-const closed = ['/api/health', '/api/diagnostics', '/api/claude/auth', '/api/settings/telegram', '/api/admin/shutdown', '/api/admin/restart', '/api/mobile/state', '/api/mobile/code', '/api/agent/run', '/api/scripts/delete', '/api/scripts/save', '/api/watch', '/api/watch/save', '/api/desk', '/api/desk/create', '/api/chat/x', '/api/journal/../settings'];
+const closed = ['/api/health', '/api/diagnostics', '/api/claude/auth', '/api/settings/telegram', '/api/admin/shutdown', '/api/admin/restart', '/api/mobile/state', '/api/mobile/code', '/api/agent/run', '/api/scripts/delete', '/api/watch', '/api/watch/save', '/api/desk', '/api/desk/create', '/api/chat/x', '/api/journal/../settings'];
 ok('settings, installers, admin, desk and agent routes are not on the phone list', closed.every(p => !routeAllowed('GET', p) && !routeAllowed('POST', p)), closed.filter(p => routeAllowed('GET', p) || routeAllowed('POST', p)).join());
 
 // ── server
